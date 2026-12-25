@@ -1062,6 +1062,37 @@ class SkyMapScreenState extends State<SkyMapScreen>
     }
   }
 
+  void pointAtEquatorial({
+    required double raDeg,
+    required double decDeg,
+    required String label,
+  }) {
+    final pos = widget.astronomyEngine.equatorialToHorizontal(raDeg, decDeg);
+    setState(() {
+      _selectedStarId = null;
+    });
+    _syncReticlePulse();
+    widget.orientationService.lookAt(
+      azimuth: pos.azimuth,
+      altitude: pos.altitude,
+    );
+    if (_fieldOfView > 80.0) _animateZoomTo(68.0);
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          pos.isVisible
+              ? 'Pointing at $label (Alt ${pos.altitude.toStringAsFixed(1)}°)'
+              : 'Pointing at $label (Below horizon, Alt ${pos.altitude.toStringAsFixed(1)}°)',
+        ),
+        duration: const Duration(seconds: 2),
+        backgroundColor: pos.isVisible
+            ? AstroTrackColors.accentStrong
+            : AstroTrackColors.surfaceRaised,
+      ),
+    );
+  }
+
   void _centerOnPlanet(Planet planet) {
     final pos =
         widget.astronomyEngine.solarSystemPositions[planet.id] ??

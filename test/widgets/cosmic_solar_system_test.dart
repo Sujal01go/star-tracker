@@ -30,6 +30,7 @@ void main() {
     expect(find.text('Tonight'), findsOneWidget);
     expect(find.text('Planet timings'), findsOneWidget);
     expect(find.text('Open sky map'), findsOneWidget);
+    expect(find.text('Upcoming sky events'), findsOneWidget);
     expect(find.text('Session planner'), findsNothing);
     expect(find.text('More sky details'), findsOneWidget);
   });

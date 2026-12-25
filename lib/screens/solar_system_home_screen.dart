@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show compute;
 import '../app/theme.dart';
 import '../astronomy/astronomy_engine.dart';
 import '../astronomy/planet_visibility.dart';
+import '../astronomy/sky_events_calculator.dart';
 import '../data/star_catalogue_repository.dart';
 import '../models/observation_time.dart';
 import '../models/observer_location.dart';
@@ -14,6 +15,7 @@ import '../widgets/celestial_icons.dart';
 import '../widgets/observatory_motion.dart';
 import '../widgets/planet_thumbnail.dart';
 import '../widgets/planet_visibility_timeline.dart';
+import '../widgets/sky_events_card.dart';
 
 /// Observing dashboard for live sky movement, upcoming targets, and planning.
 class SolarSystemHomeScreen extends StatefulWidget {
@@ -23,6 +25,8 @@ class SolarSystemHomeScreen extends StatefulWidget {
   final VoidCallback onOpenSkyMap;
   final void Function(Planet planet) onTrackPlanet;
   final void Function(Star star)? onTrackStar;
+  final void Function(double raDeg, double decDeg, String label)?
+      onTrackCoordinates;
   final VoidCallback onOpenTelescope;
   final VoidCallback onOpenDrawer;
 
@@ -34,6 +38,7 @@ class SolarSystemHomeScreen extends StatefulWidget {
     required this.onOpenSkyMap,
     required this.onTrackPlanet,
     this.onTrackStar,
+    this.onTrackCoordinates,
     required this.onOpenTelescope,
     required this.onOpenDrawer,
   });
@@ -60,6 +65,10 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
   PlanetVisibilitySchedule? _visibilitySchedule;
   bool _visibilityLoading = false;
   String? _visibilityError;
+  String? _eventsCacheKey;
+  String? _requestedEventsKey;
+  List<SkyEvent>? _skyEvents;
+  bool _eventsLoading = false;
   DateTime? _lastDashboardRefreshAt;
 
   @override
@@ -117,6 +126,10 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     _visibilitySchedule = null;
     _visibilityLoading = false;
     _visibilityError = null;
+    _eventsCacheKey = null;
+    _requestedEventsKey = null;
+    _skyEvents = null;
+    _eventsLoading = false;
   }
 
   List<_ObservingTarget> _targets() {
@@ -316,6 +329,69 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     });
   }
 
+  void _ensureSkyEvents() {
+    final startUtc = widget.astronomyEngine.time.utcDateTime;
+    final dayBucket =
+        '${startUtc.year}-${startUtc.month}-${startUtc.day}-${startUtc.hour ~/ 6}';
+    if (_eventsCacheKey == dayBucket || _requestedEventsKey == dayBucket) {
+      return;
+    }
+    _requestedEventsKey = dayBucket;
+    final args = <String, Object?>{
+      'startMs': startUtc.millisecondsSinceEpoch,
+      'horizonDays': 60,
+    };
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!widget.isActive || _requestedEventsKey != dayBucket) {
+        if (_requestedEventsKey == dayBucket) _requestedEventsKey = null;
+        return;
+      }
+      setState(() => _eventsLoading = true);
+      compute<Map<String, Object?>, List<Map<String, Object?>>>(
+            SkyEventsCalculator.computeSerialized,
+            args,
+            debugLabel: 'offline sky events',
+          )
+          .then((serialized) {
+            if (!mounted || _requestedEventsKey != dayBucket) return;
+            setState(() {
+              _skyEvents = serialized
+                  .map(SkyEvent.fromJson)
+                  .toList(growable: false);
+              _eventsCacheKey = dayBucket;
+              _eventsLoading = false;
+            });
+          })
+          .catchError((_) {
+            if (!mounted || _requestedEventsKey != dayBucket) return;
+            setState(() => _eventsLoading = false);
+          });
+    });
+  }
+
+  void _handleEventTap(SkyEvent event) {
+    final planetId = event.targetPlanetId;
+    if (planetId != null) {
+      final planet = widget.astronomyEngine.getPlanetById(planetId);
+      if (planet != null) {
+        widget.onTrackPlanet(planet);
+        return;
+      }
+    }
+    if (event.targetRaDeg != null && event.targetDecDeg != null) {
+      if (widget.onTrackCoordinates != null) {
+        widget.onTrackCoordinates!(
+          event.targetRaDeg!,
+          event.targetDecDeg!,
+          event.title,
+        );
+        return;
+      }
+    }
+    widget.onOpenSkyMap();
+  }
+
   Widget _buildPlanetTimingsSection() {
     final schedule = _visibilitySchedule;
     if (schedule != null) {
@@ -378,6 +454,7 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     final targets = _targets();
     final positions = _currentPositions(targets);
     final key = _forecastKey(targets);
+    _ensureSkyEvents();
     _scheduleForecasts(targets, key);
     _scheduleVisibilityTimings();
     final forecastReady = _forecastCacheKey == key;
@@ -425,6 +502,18 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
                 child: FilledButton(
                   onPressed: widget.onOpenSkyMap,
                   child: const Text('Open sky map'),
+                ),
+              ),
+              const SizedBox(height: 24),
+              ObservatoryReveal(
+                delay: const Duration(milliseconds: 90),
+                child: RepaintBoundary(
+                  child: SkyEventsCard(
+                    events: _skyEvents,
+                    loading: _eventsLoading,
+                    referenceUtc: widget.astronomyEngine.time.utcDateTime,
+                    onSelectEvent: _handleEventTap,
+                  ),
                 ),
               ),
               const SizedBox(height: 18),

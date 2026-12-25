@@ -855,18 +855,25 @@ class StarMapPainter extends CustomPainter {
           .withValues(alpha: alpha);
       canvas.drawCircle(pt, radius, corePaint);
 
-      if (isSelected && style.showStarLabels) {
+      if (isSelected ||
+          (style.showStarLabels &&
+              ((projection.fieldOfView <= 18.0 &&
+                      star.apparentMagnitude <= 5.8) ||
+                  (projection.fieldOfView <= 12.5 &&
+                      star.apparentMagnitude <= 6.4)))) {
         _drawLabel(
           canvas,
           star.id,
           pt + Offset(radius + 3.0, 0),
           TextStyle(
-            color: style.textColor,
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
+            color: isSelected
+                ? style.textColor
+                : style.secondaryTextColor.withValues(alpha: 0.72),
+            fontSize: isSelected ? 10.5 : 9.0,
+            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
             shadows: _shadowDark,
           ),
-          force: true,
+          force: isSelected,
         );
       }
     }
@@ -997,8 +1004,9 @@ class StarMapPainter extends CustomPainter {
       if (drawLabels &&
           labelStyle != null &&
           style.showStarLabels &&
-          (star.apparentMagnitude <= 1.5 || isSelected) &&
-          (projection.fieldOfView <= 85.0 || isSelected)) {
+          (star.apparentMagnitude <=
+                  _starLabelMagnitudeLimit(projection.fieldOfView) ||
+              isSelected)) {
         final label = star.commonName ?? star.bayerDesignation ?? '';
         if (label.isNotEmpty) {
           _drawLabel(
@@ -1013,18 +1021,27 @@ class StarMapPainter extends CustomPainter {
     }
   }
 
+  double _starLabelMagnitudeLimit(double fov) {
+    if (fov > 95.0) return 0.8;
+    if (fov > 72.0) return 1.8;
+    if (fov > 50.0) return 3.0;
+    if (fov > 32.0) return 4.5;
+    return 7.1;
+  }
+
   void _drawStarLabels(Canvas canvas, Map<String, Offset> offsetCache) {
+    final fov = projection.fieldOfView;
+    final labelMagLimit = _starLabelMagnitudeLimit(fov);
     final labelStyle = TextStyle(
       color: style.nightMode ? style.textColor : AstroTrackColors.warm,
-      fontSize: 10.5,
+      fontSize: fov <= 36.0 ? 11.0 : 10.2,
       fontWeight: FontWeight.w500,
       letterSpacing: 0.15,
       shadows: _shadowDark,
     );
     for (final star in stars) {
       final isSelected = star.id == selectedStarId;
-      if (!isSelected &&
-          (star.apparentMagnitude > 1.5 || projection.fieldOfView > 85.0)) {
+      if (!isSelected && star.apparentMagnitude > labelMagLimit) {
         continue;
       }
       if (!isSelected && star.apparentMagnitude > _starMagLimitCache) {
@@ -1032,7 +1049,10 @@ class StarMapPainter extends CustomPainter {
       }
       final pt = offsetCache[star.id];
       if (pt == null) continue;
-      final label = star.commonName ?? star.bayerDesignation ?? '';
+      final rawLabel = star.commonName ?? star.bayerDesignation;
+      final label = (rawLabel != null && rawLabel.isNotEmpty)
+          ? rawLabel
+          : (fov <= 24.0 ? star.id : '');
       if (label.isEmpty) continue;
       final radius = style.getStarRadius(star.apparentMagnitude);
       _drawLabel(
@@ -1255,11 +1275,14 @@ class StarMapPainter extends CustomPainter {
         canvas.drawCircle(pt, 5.2, Paint()..color = color);
       }
 
-      // Planet label: clean name (prioritized, never clipped by star labels)
+      // Planet label: major Solar System bodies remain clearly labeled even at
+      // minimum zoom (wide FOV) so you can always spot Sun, Moon, and planets.
+      final isMajorBody = !isMinorBody && !planet.isGalileanMoon;
       final labelVisible = planet.isGalileanMoon
-          ? projection.fieldOfView <= 27.0 || isSelected
-          : (isMinorBody ? projection.fieldOfView <= 40.0 || isSelected : true);
-      if (((style.showStarLabels && labelVisible) && pos.altitude >= 0) ||
+          ? projection.fieldOfView <= 28.0 || isSelected
+          : (isMinorBody ? projection.fieldOfView <= 42.0 || isSelected : true);
+      if ((style.showStarLabels && labelVisible) ||
+          isMajorBody ||
           isSelected) {
         final labelText = planet.name;
         _drawLabel(
@@ -1270,24 +1293,27 @@ class StarMapPainter extends CustomPainter {
             color: style.nightMode
                 ? Colors.redAccent
                 : (pos.altitude < 0
-                      ? style.textColor.withValues(alpha: 0.65)
+                      ? style.textColor.withValues(alpha: 0.72)
                       : style.textColor),
-            fontSize: 11.5,
+            fontSize: isMajorBody ? 11.5 : 10.5,
             fontWeight: FontWeight.w600,
             letterSpacing: 0.2,
             shadows: _shadowDark,
           ),
-          force: isSelected,
+          force: isMajorBody || isSelected,
         );
       }
     }
   }
 
   void _drawConstellationNames(Canvas canvas, Map<String, Offset> offsetCache) {
+    final fov = projection.fieldOfView;
     final conTextStyle = TextStyle(
-      color: style.secondaryTextColor.withValues(alpha: 0.88),
-      fontSize: projection.fieldOfView <= 50.0 ? 11.5 : 10.5,
-      letterSpacing: 1.1,
+      color: style.secondaryTextColor.withValues(
+        alpha: fov <= 55.0 ? 0.94 : 0.80,
+      ),
+      fontSize: fov <= 45.0 ? 12.2 : (fov <= 72.0 ? 11.2 : 10.2),
+      letterSpacing: 1.15,
       fontWeight: FontWeight.w600,
       shadows: _shadowDark,
     );
@@ -1297,9 +1323,9 @@ class StarMapPainter extends CustomPainter {
           selectedStarId != null &&
           (selectedStarId!.toLowerCase() == con.id.toLowerCase() ||
               selectedStarId!.toLowerCase() == con.name.toLowerCase());
-      if (projection.fieldOfView > 75.0 &&
-          !_isMainConstellation(con) &&
-          !isSelected) {
+      // Keep widest view clean with landmark constellations, then reveal all
+      // 88 constellation names as the user zooms in.
+      if (fov > 95.0 && !_isMainConstellation(con) && !isSelected) {
         continue;
       }
       final pos = constellationPositions[con.id];

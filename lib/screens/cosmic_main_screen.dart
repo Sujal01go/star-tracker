@@ -90,6 +90,17 @@ class _CosmicMainScreenState extends State<CosmicMainScreen> {
     });
   }
 
+  void _trackCoordinatesInSkyMap(double raDeg, double decDeg, String label) {
+    setState(() => _currentIndex = 1);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _skyMapKey.currentState?.pointAtEquatorial(
+        raDeg: raDeg,
+        decDeg: decDeg,
+        label: label,
+      );
+    });
+  }
+
   void _selectSearchResult(SearchResult result) {
     setState(() => _currentIndex = 1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -124,6 +135,7 @@ class _CosmicMainScreenState extends State<CosmicMainScreen> {
             onOpenSkyMap: () => _navigateToTab(1),
             onTrackPlanet: _trackPlanetInSkyMap,
             onTrackStar: _trackStarInSkyMap,
+            onTrackCoordinates: _trackCoordinatesInSkyMap,
             onOpenTelescope: () => _navigateToTab(3),
             onOpenDrawer: _openSettings,
           ),
