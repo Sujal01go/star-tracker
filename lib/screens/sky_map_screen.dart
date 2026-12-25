@@ -448,8 +448,11 @@ class SkyMapScreenState extends State<SkyMapScreen>
         .toDouble();
     if (deltaSeconds <= 0.0) return;
 
+    final baseTrackingTc = _fieldOfView >= 85.0
+        ? 0.12
+        : _trackingPoseTimeConstant;
     final timeConstant = widget.orientationService.isTrackingActive
-        ? _trackingPoseTimeConstant
+        ? baseTrackingTc
         : 0.035;
     final alpha = 1.0 - math.exp(-deltaSeconds / timeConstant);
     final currentForward = _forwardForPose(_displayedPose);
@@ -465,14 +468,17 @@ class SkyMapScreenState extends State<SkyMapScreen>
     final horizontalLength = math.sqrt(
       forward.x * forward.x + forward.y * forward.y,
     );
-    final azimuth = horizontalLength > 1e-6
+    // Guard an ~8° cone around BOTH zenith and nadir so rocking across straight
+    // up or straight down cannot flip atan2(x, y) by 180° and snap the view.
+    final nearPole = horizontalLength <= 0.14;
+    final azimuth = !nearPole
         ? SphericalGeometry.normalizeDegrees360(
             SphericalGeometry.toDegrees(math.atan2(forward.x, forward.y)),
           )
         : _displayedPose.azimuth;
     final altitude = SphericalGeometry.toDegrees(
       math.atan2(forward.z, horizontalLength),
-    );
+    ).clamp(-89.5, 89.5);
     final azimuthRadians = SphericalGeometry.toRadians(azimuth);
     final horizonRight = Vector3(
       math.cos(azimuthRadians),
@@ -480,9 +486,11 @@ class SkyMapScreenState extends State<SkyMapScreen>
       0.0,
     );
     final horizonUp = horizonRight.cross(forward).normalized();
-    final roll = SphericalGeometry.toDegrees(
-      math.atan2(right.dot(horizonUp), right.dot(horizonRight)),
-    );
+    final roll = !nearPole
+        ? SphericalGeometry.toDegrees(
+            math.atan2(right.dot(horizonUp), right.dot(horizonRight)),
+          )
+        : _displayedPose.roll;
 
     final remainingAngle = math.max(
       SphericalGeometry.toDegrees(
@@ -493,7 +501,12 @@ class SkyMapScreenState extends State<SkyMapScreen>
       ),
     );
     if (remainingAngle < 0.005) {
-      _setDisplayedPose(target);
+      // Avoid snapping azimuth/roll on the final settle frame inside the pole cone.
+      _setDisplayedPose(
+        nearPole
+            ? (azimuth: azimuth, altitude: target.altitude.clamp(-89.5, 89.5), roll: roll)
+            : target,
+      );
       _cameraPoseTicker.stop();
       _lastCameraPoseTick = null;
     } else {

@@ -247,14 +247,31 @@ class DeviceOrientationService extends ChangeNotifier {
       _smoothAzSin = curSin;
       _hasCompassHeadingSample = true;
     } else {
+      // Attenuate magnetometer heading fusion smoothly near BOTH poles:
+      //  - Zenith (laying down pointing straight up): fade 60° -> 84°
+      //  - Nadir (pointing downward at the ground): fade earlier -45° -> -75°,
+      //    because mobile OS compass APIs flip heading across screen-up tilt.
+      final double poleCompassTrust;
+      if (_smoothAlt >= 0.0) {
+        poleCompassTrust = _smoothAlt <= 60.0
+            ? 1.0
+            : (_smoothAlt >= 84.0 ? 0.0 : ((84.0 - _smoothAlt) / 24.0));
+      } else {
+        poleCompassTrust = _smoothAlt >= -45.0
+            ? 1.0
+            : (_smoothAlt <= -75.0 ? 0.0 : ((_smoothAlt + 75.0) / 30.0));
+      }
       // When the 3D gyroscope is actively carrying rapid yaw turns, fuse the
       // magnetometer gently so compass noise cannot introduce jitter.
       final tc = _hasGyroscopeSample
           ? _compassGyroFusionTimeConstant
           : _smoothingTimeConstant;
-      final alpha = _smoothingAlpha(deltaSeconds, timeConstant: tc);
-      _smoothAzCos = (alpha * curCos) + ((1.0 - alpha) * _smoothAzCos);
-      _smoothAzSin = (alpha * curSin) + ((1.0 - alpha) * _smoothAzSin);
+      final alpha =
+          _smoothingAlpha(deltaSeconds, timeConstant: tc) * poleCompassTrust;
+      if (alpha > 0.0) {
+        _smoothAzCos = (alpha * curCos) + ((1.0 - alpha) * _smoothAzCos);
+        _smoothAzSin = (alpha * curSin) + ((1.0 - alpha) * _smoothAzSin);
+      }
     }
 
     final smoothedRad = math.atan2(_smoothAzSin, _smoothAzCos);
@@ -349,8 +366,8 @@ class DeviceOrientationService extends ChangeNotifier {
     final pitchRate = _invertPitch ? -omegaPitchH : omegaPitchH;
     _smoothAlt = SphericalGeometry.clamp(
       _smoothAlt + SphericalGeometry.toDegrees(pitchRate * deltaSeconds),
-      -90.0,
-      90.0,
+      -89.5,
+      89.5,
     );
     _altitude = _smoothAlt;
 
@@ -449,24 +466,35 @@ class DeviceOrientationService extends ChangeNotifier {
       _smoothAlt += correctionAlpha * (rawAlt - _smoothAlt);
     }
 
-    // Roll is estimated from gravity only while it is informative. Near the
-    // zenith/nadir, gravity aligns with the camera axis and roll is ambiguous.
-    final stableAltitude = _smoothAlt.abs();
-    final rollDamping = math.cos(SphericalGeometry.toRadians(stableAltitude));
-    final rawRoll =
-        SphericalGeometry.toDegrees(math.atan2(-x, y)) * rollDamping;
-    final rollDelta = SphericalGeometry.normalizeDegrees180(
-      rawRoll - _smoothRoll,
-    );
-    final rollAlpha = _smoothingAlpha(
-      deltaSeconds,
-      timeConstant: _rollTimeConstant,
-    );
-    _smoothRoll = SphericalGeometry.normalizeDegrees180(
-      _smoothRoll + (rollAlpha * rollDelta),
-    );
+    // Roll is estimated from gravity only while gravity has a reliable
+    // in-plane component. Near zenith/nadir, damp the filter GAIN (not the
+    // angle!) so atan2(-x, y) wrap jumps can never whip the sky roll.
+    final double altTrust;
+    if (_smoothAlt >= 0.0) {
+      altTrust = _smoothAlt <= 55.0
+          ? 1.0
+          : (_smoothAlt >= 80.0 ? 0.0 : ((80.0 - _smoothAlt) / 25.0));
+    } else {
+      altTrust = _smoothAlt >= -45.0
+          ? 1.0
+          : (_smoothAlt <= -72.0 ? 0.0 : ((_smoothAlt + 72.0) / 27.0));
+    }
+    final horizTrust = (horizNorm / 3.5).clamp(0.0, 1.0);
+    final rollTrust = altTrust * altTrust * horizTrust;
+    if (rollTrust > 0.01) {
+      final rawRoll = SphericalGeometry.toDegrees(math.atan2(-x, y));
+      final rollDelta = SphericalGeometry.normalizeDegrees180(
+        rawRoll - _smoothRoll,
+      );
+      final rollAlpha =
+          _smoothingAlpha(deltaSeconds, timeConstant: _rollTimeConstant) *
+          rollTrust;
+      _smoothRoll = SphericalGeometry.normalizeDegrees180(
+        _smoothRoll + (rollAlpha * rollDelta),
+      );
+    }
 
-    _altitude = SphericalGeometry.clamp(_smoothAlt, -90.0, 90.0);
+    _altitude = SphericalGeometry.clamp(_smoothAlt, -89.5, 89.5);
     _roll = _smoothRoll;
 
     _notifyIfChanged();

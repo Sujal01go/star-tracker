@@ -119,5 +119,57 @@ void main() {
       expect(service.azimuth, closeTo(180.0, 0.01));
       expect(service.compassAzimuth, closeTo(0.0, 0.01));
     });
+
+    test('Laying flat looking at zenith ignores abrupt compass flips', () {
+      final service = DeviceOrientationService();
+      service.setTracking(true);
+      // Point straight up (screen facing down toward user lying on back)
+      service.processAccelerometerData(0.0, 0.0, -9.81);
+      service.processCompassData(90.0, accuracy: 10.0);
+      final initialAz = service.azimuth;
+
+      // Simulate noisy magnetometer 180° flip near zenith
+      for (var i = 0; i < 10; i++) {
+        service.processCompassData(270.0, accuracy: 25.0);
+      }
+
+      expect(service.azimuth, closeTo(initialAz, 0.5));
+    });
+
+    test('Laying flat looking near zenith damps gravity roll wrap jumps', () {
+      final service = DeviceOrientationService();
+      service.setTracking(true);
+      service.processAccelerometerData(0.2, 0.1, -9.80);
+      final initialRoll = service.roll;
+
+      // Tiny hand tremor flipping atan2(-x, y) across +/-180°
+      service.processAccelerometerData(0.2, -0.5, -9.79);
+      service.processAccelerometerData(-0.2, -0.5, -9.79);
+      service.processAccelerometerData(-0.2, 0.5, -9.79);
+
+      expect((service.roll - initialRoll).abs(), lessThan(2.0));
+    });
+
+    test('Pointing downward at ground ignores abrupt compass flips & roll wraps', () {
+      final service = DeviceOrientationService();
+      service.setTracking(true);
+      // Screen facing upward pointing straight down at ground (z = +9.81 => alt ≈ -90°)
+      service.processAccelerometerData(0.0, 0.0, 9.81);
+      service.processCompassData(120.0, accuracy: 10.0);
+      final initialAz = service.azimuth;
+      final initialRoll = service.roll;
+
+      for (var i = 0; i < 10; i++) {
+        service.processCompassData(300.0, accuracy: 25.0);
+        service.processAccelerometerData(
+          i.isEven ? 0.3 : -0.3,
+          i.isEven ? -0.4 : 0.4,
+          9.79,
+        );
+      }
+
+      expect(service.azimuth, closeTo(initialAz, 0.5));
+      expect((service.roll - initialRoll).abs(), lessThan(2.0));
+    });
   });
 }
