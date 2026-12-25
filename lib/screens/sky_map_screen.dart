@@ -134,6 +134,7 @@ class SkyMapScreenState extends State<SkyMapScreen>
 
   // Timers
   Timer? _realTimeClockTimer;
+  Timer? _hoppingPrewarmTimer;
   bool _mapAssetsReady = false;
 
   @override
@@ -383,6 +384,16 @@ class SkyMapScreenState extends State<SkyMapScreen>
     }
     loads.add(_deepSkyRepository.loadCatalogue());
     await Future.wait(loads);
+    // Pre-warm star-hopping positions off the zoom gesture path so crossing
+    // FOV <= 38° never stalls a pinch or zoom animation.
+    if (mounted && _computedHoppingPositions.isEmpty) {
+      _hoppingPrewarmTimer?.cancel();
+      _hoppingPrewarmTimer = Timer(const Duration(milliseconds: 350), () {
+        if (mounted && _computedHoppingPositions.isEmpty) {
+          _recomputeStarHoppingPositionsIfNeeded(force: true);
+        }
+      });
+    }
     if (mounted) _recomputeSkyPositions();
   }
 
@@ -722,7 +733,7 @@ class SkyMapScreenState extends State<SkyMapScreen>
   void _recomputeStarHoppingPositionsIfNeeded({bool force = false}) {
     final hopping = widget.starRepository.starHoppingStars;
     if (hopping.isEmpty) return;
-    // Skip computing 4,828 stars while in wide-field view where they are hidden.
+    // Skip computing 15,326 stars while in wide-field view where they are hidden.
     if (!force &&
         _fieldOfView > 38.0 &&
         _computedHoppingPositions.isNotEmpty) {
@@ -733,7 +744,7 @@ class SkyMapScreenState extends State<SkyMapScreen>
     if (!force &&
         last != null &&
         _computedHoppingPositions.isNotEmpty &&
-        now.difference(last).abs() < const Duration(seconds: 15)) {
+        now.difference(last).abs() < const Duration(seconds: 60)) {
       return;
     }
     _computedHoppingPositions = widget.astronomyEngine.computeBatch(hopping);
@@ -818,6 +829,7 @@ class SkyMapScreenState extends State<SkyMapScreen>
   @override
   void dispose() {
     _realTimeClockTimer?.cancel();
+    _hoppingPrewarmTimer?.cancel();
     _horizonsRefreshTimer?.cancel();
     _inertiaTicker.dispose();
     _cameraPoseTicker.dispose();

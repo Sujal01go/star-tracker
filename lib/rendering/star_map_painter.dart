@@ -516,10 +516,11 @@ class StarMapPainter extends CustomPainter {
                   (65.0 / projection.fieldOfView))
               .clamp(125.0, 420.0);
 
+      // Standard alpha blending avoids costly GPU screen-blend readback passes
+      // during continuous zoom while our transparent PNG plates glow cleanly.
       final paint = Paint()
         ..color = Colors.white.withValues(alpha: alpha)
-        ..filterQuality = FilterQuality.medium
-        ..blendMode = style.nightMode ? BlendMode.srcOver : BlendMode.screen;
+        ..filterQuality = FilterQuality.low;
 
       if (style.nightMode) {
         paint.colorFilter = const ColorFilter.mode(
@@ -857,6 +858,7 @@ class StarMapPainter extends CustomPainter {
 
       if (isSelected ||
           (style.showStarLabels &&
+              _placedLabels.length < 90 &&
               ((projection.fieldOfView <= 18.0 &&
                       star.apparentMagnitude <= 5.8) ||
                   (projection.fieldOfView <= 12.5 &&
@@ -887,9 +889,7 @@ class StarMapPainter extends CustomPainter {
     final corePaint = Paint()..style = PaintingStyle.fill;
     final innerCorePaint = Paint()..style = PaintingStyle.fill;
     final haloPaint = Paint()..style = PaintingStyle.fill;
-    final spritePaint = Paint()
-      ..filterQuality = FilterQuality.medium
-      ..blendMode = style.nightMode ? BlendMode.srcOver : BlendMode.screen;
+    final spritePaint = Paint()..filterQuality = FilterQuality.low;
     if (style.nightMode) {
       spritePaint.colorFilter = const ColorFilter.mode(
         Color(0xFFFF3B30),
@@ -1156,7 +1156,7 @@ class StarMapPainter extends CustomPainter {
           img.width.toDouble(),
           img.height.toDouble(),
         );
-        final imgPaint = Paint()..filterQuality = FilterQuality.high;
+        final imgPaint = Paint()..filterQuality = FilterQuality.medium;
         if (style.nightMode) {
           imgPaint.colorFilter = const ColorFilter.mode(
             Color(0xFFFF3333),
