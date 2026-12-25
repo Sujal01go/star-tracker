@@ -824,7 +824,11 @@ class StarMapPainter extends CustomPainter {
 
     for (final star in starHoppingStars) {
       final isSelected = star.id == selectedStarId;
-      if (!isSelected && (fade <= 0.0 || star.apparentMagnitude > magLimit)) {
+      if (!isSelected && star.apparentMagnitude > magLimit) {
+        if (selectedStarId == null) break;
+        continue;
+      }
+      if (!isSelected && fade <= 0.0) {
         continue;
       }
       final pos = starHoppingPositions[star.id];
@@ -838,7 +842,9 @@ class StarMapPainter extends CustomPainter {
         continue;
       }
 
-      offsetCache[star.id] = pt;
+      if (isSelected || star.apparentMagnitude <= 6.2) {
+        offsetCache[star.id] = pt;
+      }
       final magAlpha = ((7.4 - star.apparentMagnitude) / 4.8).clamp(0.24, 0.92);
       final alpha = isSelected ? 1.0 : magAlpha * fade;
       final radius = (2.15 - (star.apparentMagnitude - 2.0) * 0.27).clamp(

@@ -34,65 +34,67 @@ class CosmicPrimaryNavBar extends StatelessWidget {
     final count = items.length;
     final alignX = count <= 1 ? 0.0 : -1.0 + (2.0 * currentIndex / (count - 1));
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-        child: Container(
-          height: 60,
-          padding: const EdgeInsets.all(5),
-          decoration: BoxDecoration(
-            color: AstroTrackColors.surface.withValues(alpha: 0.94),
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: AstroTrackColors.hairline, width: 0.8),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x77000000),
-                blurRadius: 20,
-                offset: Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Stack(
-            children: [
-              // Sliding active capsule behind the active destination
-              AnimatedAlign(
-                duration: const Duration(milliseconds: 240),
-                curve: Curves.easeOutCubic,
-                alignment: Alignment(alignX, 0),
-                child: FractionallySizedBox(
-                  widthFactor: 1.0 / count,
-                  heightFactor: 1.0,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: AstroTrackColors.surfaceRaised,
-                      borderRadius: BorderRadius.circular(17),
-                      border: Border.all(
-                        color: AstroTrackColors.accent.withValues(alpha: 0.2),
-                        width: 0.75,
+    return RepaintBoundary(
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: Container(
+            height: 60,
+            padding: const EdgeInsets.all(5),
+            decoration: BoxDecoration(
+              color: AstroTrackColors.surface.withValues(alpha: 0.94),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: AstroTrackColors.hairline, width: 0.8),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x77000000),
+                  blurRadius: 20,
+                  offset: Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Stack(
+              children: [
+                // Sliding active capsule behind the active destination
+                AnimatedAlign(
+                  duration: const Duration(milliseconds: 210),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment(alignX, 0),
+                  child: FractionallySizedBox(
+                    widthFactor: 1.0 / count,
+                    heightFactor: 1.0,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: AstroTrackColors.surfaceRaised,
+                        borderRadius: BorderRadius.circular(17),
+                        border: Border.all(
+                          color: AstroTrackColors.accent.withValues(alpha: 0.2),
+                          width: 0.75,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              Row(
-                children: [
-                  for (var index = 0; index < count; index++)
-                    Expanded(
-                      child: _Destination(
-                        item: items[index],
-                        selected: currentIndex == index,
-                        onTap: () {
-                          if (index != currentIndex) {
-                            HapticFeedback.selectionClick();
-                          }
-                          onTap(index);
-                        },
+                Row(
+                  children: [
+                    for (var index = 0; index < count; index++)
+                      Expanded(
+                        child: _Destination(
+                          item: items[index],
+                          selected: currentIndex == index,
+                          onTap: () {
+                            if (index != currentIndex) {
+                              HapticFeedback.selectionClick();
+                            }
+                            onTap(index);
+                          },
+                        ),
                       ),
-                    ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

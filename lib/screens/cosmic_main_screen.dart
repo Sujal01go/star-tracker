@@ -131,6 +131,7 @@ class _CosmicMainScreenState extends State<CosmicMainScreen> {
           // Tab 1: Interactive Sky Map Canvas & Star Tracker
           SkyMapScreen(
             key: _skyMapKey,
+            isActive: _currentIndex == 1,
             starRepository: widget.starRepository,
             constellationRepository: widget.constellationRepository,
             astronomyEngine: widget.astronomyEngine,
@@ -150,6 +151,7 @@ class _CosmicMainScreenState extends State<CosmicMainScreen> {
             initialTab: SearchTab.planets,
             embedded: true,
             showObservingSuggestions: true,
+            isActive: _currentIndex == 2,
             onSelectResult: _selectSearchResult,
           ),
 

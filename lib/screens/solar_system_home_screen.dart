@@ -46,11 +46,8 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
   static const _usefulAltitude = 20.0;
   static const _sampleMinutes = 10;
   static const _forecastSteps = 18;
-  static const _sessionDurations = [30, 60, 90];
 
-  int _sessionMinutes = 60;
   bool _showMoreDetails = false;
-  final List<String> _plannedTargetIds = [];
   List<Star>? _catalogueTargets;
   String? _forecastCacheKey;
   String? _requestedForecastKey;
@@ -63,10 +60,12 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
   PlanetVisibilitySchedule? _visibilitySchedule;
   bool _visibilityLoading = false;
   String? _visibilityError;
+  DateTime? _lastDashboardRefreshAt;
 
   @override
   void initState() {
     super.initState();
+    _lastDashboardRefreshAt = DateTime.now();
     widget.astronomyEngine.addListener(_onAstronomyChanged);
   }
 
@@ -82,6 +81,10 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
       _catalogueTargets = null;
       _clearForecastCache();
     }
+    if (!oldWidget.isActive && widget.isActive) {
+      _lastDashboardRefreshAt = DateTime.now();
+      setState(() {});
+    }
   }
 
   @override
@@ -91,7 +94,15 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
   }
 
   void _onAstronomyChanged() {
-    if (mounted && widget.isActive) setState(() {});
+    if (!mounted || !widget.isActive) return;
+    // Throttle dashboard rebuilds to once per 15s while visible so scrolling stays fluid.
+    final now = DateTime.now();
+    if (_lastDashboardRefreshAt != null &&
+        now.difference(_lastDashboardRefreshAt!).inSeconds < 15) {
+      return;
+    }
+    _lastDashboardRefreshAt = now;
+    setState(() {});
   }
 
   void _clearForecastCache() {
@@ -401,20 +412,19 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
               const SizedBox(height: 16),
               ObservatoryReveal(
                 delay: const Duration(milliseconds: 20),
-                child: _buildTwinStatusStrip(),
+                child: RepaintBoundary(child: _buildTwinStatusStrip()),
               ),
               const SizedBox(height: 22),
               ObservatoryReveal(
                 delay: const Duration(milliseconds: 60),
-                child: _buildPlanetTimingsSection(),
+                child: RepaintBoundary(child: _buildPlanetTimingsSection()),
               ),
-              const SizedBox(height: 22),
-              ObservatoryReveal(
-                delay: const Duration(milliseconds: 100),
-                child: _buildPlannerSection(
-                  forecasts,
-                  positions,
-                  forecastReady,
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: widget.onOpenSkyMap,
+                  child: const Text('Open sky map'),
                 ),
               ),
               const SizedBox(height: 18),
@@ -896,195 +906,6 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     );
   }
 
-  Widget _buildPlannerSection(
-    List<_TargetForecast> forecasts,
-    Map<String, SkyPosition> positions,
-    bool forecastReady,
-  ) {
-    final durationSteps = (_sessionMinutes / _sampleMinutes).round();
-    final endTime = widget.astronomyEngine.time.utcDateTime.add(
-      Duration(minutes: _sessionMinutes),
-    );
-    final plans = <_SessionCandidate>[];
-
-    for (final forecast in forecasts) {
-      final currentAltitude = positions[forecast.target.id]?.altitude;
-      if (currentAltitude == null) continue;
-      final altitudes = <double>[currentAltitude];
-      for (var step = 1; step <= durationSteps; step++) {
-        final altitude = forecast.altitudeAt(step);
-        if (altitude != null) altitudes.add(altitude);
-      }
-      if (altitudes.length < 2) continue;
-      plans.add(
-        _SessionCandidate(
-          forecast.target,
-          altitudes.reduce((a, b) => a < b ? a : b),
-          altitudes.reduce((a, b) => a > b ? a : b),
-        ),
-      );
-    }
-    plans.sort((a, b) {
-      final aStatus = a.lowestAltitude >= _usefulAltitude ? 0 : 1;
-      final bStatus = b.lowestAltitude >= _usefulAltitude ? 0 : 1;
-      final byUsability = aStatus.compareTo(bStatus);
-      if (byUsability != 0) return byUsability;
-      return b.lowestAltitude.compareTo(a.lowestAltitude);
-    });
-
-    final chosen = plans
-        .map((candidate) => candidate.target)
-        .where((target) => _plannedTargetIds.contains(target.id))
-        .toList();
-    final firstChosen = chosen.isEmpty ? null : chosen.first;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _sectionHeading(
-          'Session planner',
-          'Pick a few easy targets for tonight.',
-        ),
-        const SizedBox(height: 12),
-        Container(
-          height: 38,
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            color: AstroTrackColors.surface,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AstroTrackColors.hairline, width: 0.75),
-          ),
-          child: Row(
-            children: _sessionDurations.map((minutes) {
-              final selected = minutes == _sessionMinutes;
-              return Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(() => _sessionMinutes = minutes),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? AstroTrackColors.action
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(7.5),
-                    ),
-                    child: Center(
-                      child: Text(
-                        '$minutes min',
-                        style: TextStyle(
-                          color: selected
-                              ? AstroTrackColors.background
-                              : AstroTrackColors.textMuted,
-                          fontSize: 12,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          fontFeatures: AstroTrackType.tabular,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '${chosen.length} ${chosen.length == 1 ? 'target' : 'targets'}  ·  Ends ${_timeLabel(endTime)}',
-                style: const TextStyle(
-                  color: AstroTrackColors.textSecondary,
-                  fontSize: 12,
-                ),
-              ),
-            ),
-            if (chosen.isNotEmpty)
-              TextButton(
-                onPressed: () => setState(_plannedTargetIds.clear),
-                child: const Text('Clear'),
-              ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        if (!forecastReady)
-          _forecastStatus()
-        else if (plans.isEmpty)
-          _emptyMessage(
-            'The catalogue has no bright targets for this observing window.',
-            actionLabel: 'Open sky map',
-            onAction: widget.onOpenSkyMap,
-          )
-        else
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-            decoration: BoxDecoration(
-              color: AstroTrackColors.surface,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: AstroTrackColors.hairline,
-                width: 0.75,
-              ),
-            ),
-            child: Column(
-              children: [
-                for (var i = 0; i < plans.take(4).length; i++) ...[
-                  if (i > 0)
-                    const Divider(
-                      height: 1,
-                      thickness: 0.6,
-                      color: AstroTrackColors.hairline,
-                    ),
-                  () {
-                    final candidate = plans[i];
-                    final isPlanned =
-                        _plannedTargetIds.contains(candidate.target.id);
-                    final staysHigh =
-                        candidate.lowestAltitude >= _usefulAltitude;
-                    final detail = staysHigh
-                        ? 'Good viewing all session'
-                        : candidate.highestAltitude >= _usefulAltitude
-                        ? 'Good for part of your session'
-                        : 'Low in the sky right now';
-                    return _targetRow(
-                      candidate.target,
-                      onTap: () => _togglePlannedTarget(candidate.target),
-                      detail: detail,
-                      trailing: Checkbox(
-                        value: isPlanned,
-                        onChanged: (_) =>
-                            _togglePlannedTarget(candidate.target),
-                        activeColor: AstroTrackColors.action,
-                        checkColor: AstroTrackColors.background,
-                        side: const BorderSide(color: AstroTrackColors.line),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    );
-                  }(),
-                ],
-              ],
-            ),
-          ),
-        const SizedBox(height: 14),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton(
-            onPressed: firstChosen == null
-                ? widget.onOpenSkyMap
-                : () => _openTarget(firstChosen),
-            child: Text(
-              firstChosen == null ? 'Open sky map' : 'Begin Observing',
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _sectionHeading(String title, String subtitle) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1220,16 +1041,6 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     );
   }
 
-  void _togglePlannedTarget(_ObservingTarget target) {
-    setState(() {
-      if (_plannedTargetIds.contains(target.id)) {
-        _plannedTargetIds.remove(target.id);
-      } else {
-        _plannedTargetIds.add(target.id);
-      }
-    });
-  }
-
   void _openTarget(_ObservingTarget target) {
     if (target.planet case final planet?) {
       widget.onTrackPlanet(planet);
@@ -1285,18 +1096,6 @@ class _UpcomingTarget {
   final DateTime at;
 
   const _UpcomingTarget(this.target, this.step, this.altitude, this.at);
-}
-
-class _SessionCandidate {
-  final _ObservingTarget target;
-  final double lowestAltitude;
-  final double highestAltitude;
-
-  const _SessionCandidate(
-    this.target,
-    this.lowestAltitude,
-    this.highestAltitude,
-  );
 }
 
 /// Runs the comparatively expensive time samples in a background isolate.

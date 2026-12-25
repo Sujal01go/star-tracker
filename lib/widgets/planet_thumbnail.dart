@@ -32,10 +32,16 @@ class PlanetThumbnail extends StatelessWidget {
             ? PlanetDataService.getAssetForType(planetType!)
             : PlanetDataService.getAssetForName(planetName!));
 
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final decodePx = (size * dpr).round().clamp(48, 512);
+
     Widget imageWidget = Image.asset(
       assetPath,
       width: size,
       height: size,
+      cacheWidth: decodePx,
+      cacheHeight: decodePx,
+      filterQuality: size >= 120 ? FilterQuality.high : FilterQuality.medium,
       fit: BoxFit.contain,
       errorBuilder: (context, error, stackTrace) {
         // A restrained shaded sphere keeps missing artwork legible.

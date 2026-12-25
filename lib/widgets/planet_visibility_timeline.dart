@@ -421,18 +421,13 @@ class _PlanetWindowRow extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 7),
-            TweenAnimationBuilder<double>(
-              key: ValueKey('${window.planetId}_$darkSkyOnly'),
-              tween: Tween<double>(begin: 0.0, end: 1.0),
-              duration: const Duration(milliseconds: 360),
-              curve: Curves.easeOutCubic,
-              builder: (context, progress, _) => _VisibilityBar(
+            RepaintBoundary(
+              child: _VisibilityBar(
                 schedule: schedule,
                 intervals: intervals,
                 peakTimeUtc:
                     window.peakAltitude >= 0 ? window.peakTimeUtc : null,
                 barColor: barColor,
-                revealProgress: progress,
               ),
             ),
           ],
@@ -447,14 +442,11 @@ class _VisibilityBar extends StatelessWidget {
   final List<VisibilityInterval> intervals;
   final DateTime? peakTimeUtc;
   final Color barColor;
-  final double revealProgress;
-
   const _VisibilityBar({
     required this.schedule,
     required this.intervals,
     required this.peakTimeUtc,
     required this.barColor,
-    this.revealProgress = 1.0,
   });
 
   @override
@@ -468,7 +460,6 @@ class _VisibilityBar extends StatelessWidget {
           intervals: intervals,
           peakTimeUtc: peakTimeUtc,
           barColor: barColor,
-          revealProgress: revealProgress,
         ),
       ),
     );
@@ -480,14 +471,12 @@ class _VisibilityBarPainter extends CustomPainter {
   final List<VisibilityInterval> intervals;
   final DateTime? peakTimeUtc;
   final Color barColor;
-  final double revealProgress;
 
   const _VisibilityBarPainter({
     required this.schedule,
     required this.intervals,
     required this.peakTimeUtc,
     required this.barColor,
-    this.revealProgress = 1.0,
   });
 
   double _fraction(DateTime utc) {
@@ -517,10 +506,6 @@ class _VisibilityBarPainter extends CustomPainter {
       }
     }
 
-    canvas.clipRect(
-      Rect.fromLTWH(0, 0, size.width * revealProgress, size.height),
-    );
-
     final activePaint = Paint()..color = barColor;
     for (final span in intervals) {
       final left = _fraction(span.startUtc) * size.width;
@@ -542,18 +527,17 @@ class _VisibilityBarPainter extends CustomPainter {
     canvas.restore();
 
     final peak = peakTimeUtc;
-    if (peak != null && revealProgress > 0.7) {
+    if (peak != null) {
       final px = _fraction(peak) * size.width;
-      final dotAlpha = ((revealProgress - 0.7) / 0.3).clamp(0.0, 1.0);
       canvas.drawCircle(
         Offset(px, size.height / 2),
         3.2,
-        Paint()..color = AstroTrackColors.background.withValues(alpha: dotAlpha),
+        Paint()..color = AstroTrackColors.background,
       );
       canvas.drawCircle(
         Offset(px, size.height / 2),
         2.2,
-        Paint()..color = AstroTrackColors.amber.withValues(alpha: dotAlpha),
+        Paint()..color = AstroTrackColors.amber,
       );
     }
   }
@@ -563,8 +547,7 @@ class _VisibilityBarPainter extends CustomPainter {
       oldDelegate.schedule != schedule ||
       oldDelegate.intervals != intervals ||
       oldDelegate.peakTimeUtc != peakTimeUtc ||
-      oldDelegate.barColor != barColor ||
-      oldDelegate.revealProgress != revealProgress;
+      oldDelegate.barColor != barColor;
 }
 
 /// Prominent live status pill shown on a planet's Details screen directly under

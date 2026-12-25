@@ -35,17 +35,28 @@ class ConstellationThumbnail extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: r,
-        child: Image.asset(
-          assetPath,
-          fit: BoxFit.cover,
-          errorBuilder: (context, error, stackTrace) => Container(
-            color: AstroTrackColors.surfaceRaised,
-            child: const Icon(
-              Icons.auto_awesome,
-              color: AstroTrackColors.accent,
-              size: 20,
-            ),
-          ),
+        child: Builder(
+          builder: (context) {
+            final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+            final decodePx = (size * dpr).round().clamp(48, 512);
+            return Image.asset(
+              assetPath,
+              cacheWidth: decodePx,
+              cacheHeight: decodePx,
+              filterQuality: size >= 120
+                  ? FilterQuality.high
+                  : FilterQuality.medium,
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stackTrace) => Container(
+                color: AstroTrackColors.surfaceRaised,
+                child: const Icon(
+                  Icons.auto_awesome,
+                  color: AstroTrackColors.accent,
+                  size: 20,
+                ),
+              ),
+            );
+          },
         ),
       ),
     );

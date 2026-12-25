@@ -25,19 +25,18 @@ class _FadeIndexedStackState extends State<FadeIndexedStack>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _opacity;
-  late final Animation<double> _scale;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(vsync: this, duration: widget.duration)
-      ..value = 1.0;
-    final curve = CurvedAnimation(
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 150),
+    )..value = 1.0;
+    _opacity = CurvedAnimation(
       parent: _controller,
       curve: Curves.easeOutCubic,
-    );
-    _opacity = Tween<double>(begin: 0.25, end: 1.0).animate(curve);
-    _scale = Tween<double>(begin: 0.988, end: 1.0).animate(curve);
+    ).drive(Tween<double>(begin: 0.45, end: 1.0));
   }
 
   @override
@@ -60,9 +59,14 @@ class _FadeIndexedStackState extends State<FadeIndexedStack>
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     final stack = IndexedStack(index: widget.index, children: widget.children);
     if (disableAnimations) return stack;
-    return FadeTransition(
-      opacity: _opacity,
-      child: ScaleTransition(scale: _scale, child: stack),
+    // Bypass offscreen FadeTransition layer once settled so scrolling stays 60 fps.
+    return AnimatedBuilder(
+      animation: _opacity,
+      child: stack,
+      builder: (context, child) {
+        if (_controller.value >= 0.999) return child!;
+        return Opacity(opacity: _opacity.value, child: child);
+      },
     );
   }
 }
@@ -137,6 +141,8 @@ class _ObservatoryRevealState extends State<ObservatoryReveal>
       child: widget.child,
       builder: (context, child) {
         final t = _progress.value;
+        // Drop Opacity/Transform layers once settled for smooth scrolling.
+        if (t >= 0.999) return child!;
         return Opacity(
           opacity: t,
           child: Transform.translate(

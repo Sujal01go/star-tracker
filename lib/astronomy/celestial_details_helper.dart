@@ -4,8 +4,12 @@ import '../models/constellation.dart';
 import '../models/deep_sky_object.dart';
 import '../models/planet.dart';
 import '../models/star.dart';
+import 'astronomical_time.dart';
 import 'astronomy_engine.dart';
+import 'coordinate_transform.dart';
 import 'planet_visibility.dart';
+import 'planetary_ephemeris.dart';
+import 'sidereal_time.dart';
 
 /// Rich astrophysical metadata and observing guidance synthesized offline
 /// for any star, nebula, galaxy, cluster, or constellation.
@@ -56,40 +60,71 @@ class FixedTargetVisibilityCalculator {
     double twilightSunAltitudeDeg = defaultTwilightSunAltDeg,
   }) {
     final startUtc = engine.time.utcDateTime;
-    final sampleEngine = AstronomyEngine(
-      location: engine.location,
-      time: engine.time,
-    )..setRefractionEnabled(engine.applyRefraction);
-
+    final lat = engine.location.latitude;
+    final lon = engine.location.longitude;
+    final applyRefraction = engine.applyRefraction;
     final totalMinutes = duration.inMinutes;
-    final stepCount = (totalMinutes / sampleMinutes).ceil();
 
+    // Sample the Sun every 2 hours (13 samples) and linearly interpolate for
+    // accurate twilight crossings without allocating a full AstronomyEngine.
+    const sunStepMin = 120;
+    final sunSampleCount = (totalMinutes / sunStepMin).ceil();
+    final sunSamples = <double>[];
+    for (var i = 0; i <= sunSampleCount; i++) {
+      final offsetMin = math.min(i * sunStepMin, totalMinutes);
+      final t = startUtc.add(Duration(minutes: offsetMin));
+      final sun = PlanetaryEphemeris.computeSun(t);
+      final jd = AstronomicalTime.julianDate(t);
+      final gast = SiderealTime.greenwichApparentSiderealTime(jd);
+      final lst = SiderealTime.localSiderealTime(gast, lon);
+      sunSamples.add(
+        CoordinateTransform.equatorialToHorizontal(
+          raDeg: sun.rightAscension,
+          decDeg: sun.declination,
+          latitudeDeg: lat,
+          lstDeg: lst,
+          applyRefraction: applyRefraction,
+        ).altitude,
+      );
+    }
+
+    double evalSunAlt(DateTime t) {
+      final mins = (t.difference(startUtc).inSeconds / 60.0).clamp(
+        0.0,
+        totalMinutes.toDouble(),
+      );
+      final idxF = mins / sunStepMin;
+      final lo = idxF.floor().clamp(0, sunSamples.length - 1);
+      final hi = math.min(lo + 1, sunSamples.length - 1);
+      return sunSamples[lo] + (sunSamples[hi] - sunSamples[lo]) * (idxF - lo);
+    }
+
+    double evalTargetAlt(DateTime t) {
+      final jd = AstronomicalTime.julianDate(t);
+      final gast = SiderealTime.greenwichApparentSiderealTime(jd);
+      final lst = SiderealTime.localSiderealTime(gast, lon);
+      return CoordinateTransform.equatorialToHorizontal(
+        raDeg: rightAscensionDeg,
+        decDeg: declinationDeg,
+        latitudeDeg: lat,
+        lstDeg: lst,
+        applyRefraction: applyRefraction,
+      ).altitude;
+    }
+
+    final stepCount = (totalMinutes / sampleMinutes).ceil();
     final sampleTimes = <DateTime>[];
     final targetAlts = <double>[];
     final sunAlts = <double>[];
 
     double peakAlt = -90.0;
     DateTime peakTime = startUtc;
-    double minAlt = 90.0;
-
-    final sunBody = sampleEngine.solarSystemObjects
-        .where((b) => b.isSun)
-        .firstOrNull;
 
     for (var i = 0; i <= stepCount; i++) {
       final offsetMin = math.min(i * sampleMinutes, totalMinutes);
       final t = startUtc.add(Duration(minutes: offsetMin));
-      sampleEngine.updateTime(
-        engine.time.copyWith(utcDateTime: t, isRealTime: false),
-      );
-
-      final targetAlt = sampleEngine
-          .equatorialToHorizontal(rightAscensionDeg, declinationDeg)
-          .altitude;
-      final sunAlt = sunBody != null
-          ? (sampleEngine.solarSystemPositions[sunBody.id]?.altitude ??
-                _approxSunAlt(sampleEngine))
-          : _approxSunAlt(sampleEngine);
+      final targetAlt = evalTargetAlt(t);
+      final sunAlt = evalSunAlt(t);
 
       sampleTimes.add(t);
       targetAlts.add(targetAlt);
@@ -99,25 +134,6 @@ class FixedTargetVisibilityCalculator {
         peakAlt = targetAlt;
         peakTime = t;
       }
-      if (targetAlt < minAlt) {
-        minAlt = targetAlt;
-      }
-    }
-
-    double evalTargetAlt(DateTime t) {
-      sampleEngine.updateTime(
-        engine.time.copyWith(utcDateTime: t, isRealTime: false),
-      );
-      return sampleEngine
-          .equatorialToHorizontal(rightAscensionDeg, declinationDeg)
-          .altitude;
-    }
-
-    double evalSunAlt(DateTime t) {
-      sampleEngine.updateTime(
-        engine.time.copyWith(utcDateTime: t, isRealTime: false),
-      );
-      return _approxSunAlt(sampleEngine);
     }
 
     final horizonIntervals = _extractIntervals(
@@ -168,18 +184,6 @@ class FixedTargetVisibilityCalculator {
         ),
       ],
     );
-  }
-
-  static double _approxSunAlt(AstronomyEngine engine) {
-    for (final body in engine.solarSystemObjects) {
-      if (body.isSun) {
-        return engine.solarSystemPositions[body.id]?.altitude ??
-            engine
-                .equatorialToHorizontal(body.rightAscension, body.declination)
-                .altitude;
-      }
-    }
-    return -18.0;
   }
 
   static List<VisibilityInterval> _extractIntervals(

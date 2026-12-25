@@ -199,6 +199,7 @@ class SearchScreen extends StatefulWidget {
   final SearchTab initialTab;
   final bool embedded;
   final bool showObservingSuggestions;
+  final bool isActive;
   final VoidCallback? onOpenDrawer;
   final ValueChanged<SearchResult>? onSelectResult;
 
@@ -212,6 +213,7 @@ class SearchScreen extends StatefulWidget {
     this.initialTab = SearchTab.all,
     this.embedded = false,
     this.showObservingSuggestions = false,
+    this.isActive = true,
     this.onOpenDrawer,
     this.onSelectResult,
   });
@@ -225,16 +227,37 @@ class _SearchScreenState extends State<SearchScreen> {
   List<SearchEntry> _allEntries = [];
   List<SearchEntry> _filteredEntries = [];
   SearchTab _selectedTab = SearchTab.all;
+  DateTime? _lastRefreshAt;
 
   @override
   void initState() {
     super.initState();
     _selectedTab = widget.initialTab;
     _buildAllEntries();
+    _lastRefreshAt = DateTime.now();
     widget.astronomyEngine.addListener(_onAstronomyUpdated);
   }
 
+  @override
+  void didUpdateWidget(covariant SearchScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isActive && widget.isActive) {
+      _refreshPlanetPositions();
+    }
+  }
+
   void _onAstronomyUpdated() {
+    if (!widget.isActive || !mounted) return;
+    final now = DateTime.now();
+    if (_lastRefreshAt != null &&
+        now.difference(_lastRefreshAt!).inSeconds < 30) {
+      return;
+    }
+    _refreshPlanetPositions();
+  }
+
+  void _refreshPlanetPositions() {
+    _lastRefreshAt = DateTime.now();
     final refreshed = <SearchEntry>[];
     for (final entry in _allEntries) {
       if (entry is PlanetSearchEntry) {
@@ -702,6 +725,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     ),
                   )
                 : ListView.separated(
+                    cacheExtent: 420,
                     padding: const EdgeInsets.fromLTRB(16.0, 4.0, 16.0, 108.0),
                     itemCount: _filteredEntries.length,
                     separatorBuilder: (context, index) => Divider(

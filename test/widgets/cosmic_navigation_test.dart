@@ -30,7 +30,7 @@ void main() {
 
       // Verify Tab 0 (Tonight) is active
       expect(find.text('Tonight'), findsWidgets);
-      expect(find.text('Session planner'), findsOneWidget);
+      expect(find.text('Planet timings'), findsOneWidget);
 
       // Sky Map interactions pause sensor tracking; opening the instruments
       // should resume it so both readouts continue updating together.

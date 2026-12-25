@@ -43,6 +43,8 @@ class PlanetIcon extends StatelessWidget {
     );
 
     if (!nightMode && assetPath != null) {
+      final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+      final decodePx = (size * dpr).round().clamp(48, 512);
       return SizedBox(
         width: size,
         height: size,
@@ -50,6 +52,9 @@ class PlanetIcon extends StatelessWidget {
           assetPath,
           width: size,
           height: size,
+          cacheWidth: decodePx,
+          cacheHeight: decodePx,
+          filterQuality: size >= 120 ? FilterQuality.high : FilterQuality.medium,
           fit: BoxFit.contain,
           errorBuilder: (_, _, _) => fallback,
         ),

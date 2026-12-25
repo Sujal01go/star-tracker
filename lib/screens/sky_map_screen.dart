@@ -45,6 +45,7 @@ typedef _SkyViewPose = ({double azimuth, double altitude, double roll});
 
 /// Primary interactive star-tracking canvas screen.
 class SkyMapScreen extends StatefulWidget {
+  final bool isActive;
   final StarCatalogueRepository starRepository;
   final ConstellationRepository constellationRepository;
   final AstronomyEngine astronomyEngine;
@@ -53,6 +54,7 @@ class SkyMapScreen extends StatefulWidget {
 
   const SkyMapScreen({
     super.key,
+    this.isActive = true,
     required this.starRepository,
     required this.constellationRepository,
     required this.astronomyEngine,
@@ -108,6 +110,8 @@ class SkyMapScreenState extends State<SkyMapScreen>
 
   // Selected star or planet state
   String? _selectedStarId;
+  String? _cachedCardVisKey;
+  String? _cachedCardVisLine;
   final DeepSkyCatalogueRepository _deepSkyRepository =
       DeepSkyCatalogueRepository();
   final JplHorizonsService _jplHorizonsService = JplHorizonsService();
@@ -174,9 +178,11 @@ class SkyMapScreenState extends State<SkyMapScreen>
     _recomputeSkyPositions();
     _refreshHorizonsCoordinatesIfNeeded();
 
-    // Setup 1-second real-time observation clock
+    // Setup 1-second real-time observation clock (only ticks while Sky Map is visible)
     _realTimeClockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (widget.astronomyEngine.time.isRealTime && mounted) {
+      if (widget.isActive &&
+          widget.astronomyEngine.time.isRealTime &&
+          mounted) {
         widget.astronomyEngine.updateTime(ObservationTime.now());
       }
     });
@@ -391,7 +397,7 @@ class SkyMapScreenState extends State<SkyMapScreen>
   }
 
   void _onOrientationUpdated() {
-    if (!mounted) return;
+    if (!mounted || !widget.isActive) return;
 
     _cameraTargetPose = _readOrientationPose();
     if (!_cameraPoseTicker.isActive) {
@@ -780,8 +786,26 @@ class SkyMapScreenState extends State<SkyMapScreen>
     }
   }
 
+  @override
+  void didUpdateWidget(covariant SkyMapScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      if (widget.isActive) {
+        _syncReticlePulse();
+        _onAstronomyUpdated();
+      } else {
+        if (_reticlePulseController.isAnimating) {
+          _reticlePulseController.stop();
+        }
+        if (_cameraPoseTicker.isActive) {
+          _cameraPoseTicker.stop();
+        }
+      }
+    }
+  }
+
   void _syncReticlePulse() {
-    if (_selectedStarId != null) {
+    if (widget.isActive && _selectedStarId != null) {
       if (!_reticlePulseController.isAnimating) {
         _reticlePulseController.repeat(reverse: true);
       }
@@ -1483,7 +1507,15 @@ class SkyMapScreenState extends State<SkyMapScreen>
     DeepSkyObject? deepSkyObject,
     Constellation? constellation,
   }) {
+    final targetId = star?.id ?? deepSkyObject?.id ?? constellation?.id;
+    if (targetId == null) return null;
     final engine = widget.astronomyEngine;
+    final minuteBucket = engine.time.utcDateTime.millisecondsSinceEpoch ~/ 60000;
+    final key =
+        '$targetId|${engine.location.latitude.toStringAsFixed(2)}|${engine.location.longitude.toStringAsFixed(2)}|$minuteBucket';
+    if (key == _cachedCardVisKey) return _cachedCardVisLine;
+
+    String? line;
     if (star != null) {
       final schedule = FixedTargetVisibilityCalculator.computeSchedule(
         id: star.id,
@@ -1494,12 +1526,11 @@ class SkyMapScreenState extends State<SkyMapScreen>
         engine: engine,
         sampleMinutes: 20,
       );
-      return CelestialDetailsHelper.compactWindowLine(
+      line = CelestialDetailsHelper.compactWindowLine(
         schedule,
         darkSkyOnly: true,
       );
-    }
-    if (deepSkyObject != null) {
+    } else if (deepSkyObject != null) {
       final schedule = FixedTargetVisibilityCalculator.computeSchedule(
         id: deepSkyObject.id,
         name: deepSkyObject.name,
@@ -1509,12 +1540,11 @@ class SkyMapScreenState extends State<SkyMapScreen>
         engine: engine,
         sampleMinutes: 20,
       );
-      return CelestialDetailsHelper.compactWindowLine(
+      line = CelestialDetailsHelper.compactWindowLine(
         schedule,
         darkSkyOnly: true,
       );
-    }
-    if (constellation != null) {
+    } else if (constellation != null) {
       final schedule = FixedTargetVisibilityCalculator.computeSchedule(
         id: constellation.id,
         name: constellation.name,
@@ -1524,12 +1554,14 @@ class SkyMapScreenState extends State<SkyMapScreen>
         engine: engine,
         sampleMinutes: 20,
       );
-      return CelestialDetailsHelper.compactWindowLine(
+      line = CelestialDetailsHelper.compactWindowLine(
         schedule,
         darkSkyOnly: true,
       );
     }
-    return null;
+    _cachedCardVisKey = key;
+    _cachedCardVisLine = line;
+    return line;
   }
 
   void _openStarDetails(Star star) {

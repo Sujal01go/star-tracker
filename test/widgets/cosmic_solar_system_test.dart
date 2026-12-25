@@ -29,8 +29,8 @@ void main() {
 
     expect(find.text('Tonight'), findsOneWidget);
     expect(find.text('Planet timings'), findsOneWidget);
-    expect(find.text('Session planner'), findsOneWidget);
-    expect(find.text('60 min'), findsOneWidget);
+    expect(find.text('Open sky map'), findsOneWidget);
+    expect(find.text('Session planner'), findsNothing);
     expect(find.text('More sky details'), findsOneWidget);
   });
 }
