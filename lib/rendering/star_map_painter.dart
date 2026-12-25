@@ -9,17 +9,27 @@ import '../models/meteor_shower.dart';
 import '../models/planet.dart';
 import '../models/sky_position.dart';
 import '../models/star.dart';
+import '../services/star_sprite_service.dart';
 import 'sky_projection.dart';
 import 'star_rendering_style.dart';
 
 /// High-performance CustomPainter for rendering stars, planets, Sun, Moon, constellation outlines,
 /// coordinate grids, and horizons.
 class StarMapPainter extends CustomPainter {
+  /// Faint Hipparcos star-hopping stars (mag <= 6.0) shown ONLY at full zoom.
+  static const double starHoppingMaxFov = 30.0;
+  static const double starHoppingFullFov = 18.0;
+
   final List<Star> stars;
   final Map<String, SkyPosition> starPositions;
+  final List<Star> starHoppingStars;
+  final Map<String, SkyPosition> starHoppingPositions;
   final List<Planet> planets;
   final Map<String, SkyPosition> planetPositions;
   final Map<PlanetType, ui.Image>? planetImages;
+  final Map<String, ui.Image>? planetImagesById;
+  final Map<StarSpectralClass, ui.Image>? starSprites;
+  final bool paintBackground;
   final List<Constellation> constellations;
   final Map<String, SkyPosition> constellationPositions;
   final List<List<SkyPosition>> constellationBoundaryPositions;
@@ -33,16 +43,30 @@ class StarMapPainter extends CustomPainter {
   final SkyProjection projection;
   final StarRenderingStyle style;
   final String? selectedStarId;
+  final SkyPosition? selectedTargetPosition;
+  final String? selectedTargetLabel;
+  final double reticlePulse;
   final Function(Map<String, Offset> renderedStarOffsets)? onRenderedPositions;
-  final List<Rect> _labelRects = [];
   Size _paintSize = Size.zero;
+  final List<Rect> _placedLabels = <Rect>[];
+  late double _starMagLimitCache;
+
+  static final Map<(String, TextStyle, double), TextPainter>
+  _labelPainterCache = {};
+
+  static const _shadowDark = [Shadow(color: Color(0xCC040308), blurRadius: 3.0)];
 
   StarMapPainter({
     required this.stars,
     required this.starPositions,
+    this.starHoppingStars = const [],
+    this.starHoppingPositions = const {},
     this.planets = const [],
     this.planetPositions = const {},
     this.planetImages,
+    this.planetImagesById,
+    this.starSprites,
+    this.paintBackground = true,
     required this.constellations,
     this.constellationPositions = const {},
     this.constellationBoundaryPositions = const [],
@@ -56,17 +80,21 @@ class StarMapPainter extends CustomPainter {
     required this.projection,
     required this.style,
     this.selectedStarId,
+    this.selectedTargetPosition,
+    this.selectedTargetLabel,
+    this.reticlePulse = 0.0,
     this.onRenderedPositions,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     _paintSize = size;
-    _labelRects.clear();
+    _placedLabels.clear();
+    _starMagLimitCache = _computeStarMagnitudeLimit();
     final rect = Offset.zero & size;
 
     // 1. Draw atmospheric background gradient
-    _drawBackground(canvas, rect);
+    if (paintBackground) _drawBackground(canvas, rect);
 
     _drawMilkyWayPlane(canvas);
 
@@ -81,6 +109,7 @@ class StarMapPainter extends CustomPainter {
     }
 
     if (style.showConstellationLines &&
+        projection.fieldOfView > 75.0 &&
         constellationBoundaryPositions.isNotEmpty) {
       _drawConstellationBoundaries(canvas);
     }
@@ -88,7 +117,7 @@ class StarMapPainter extends CustomPainter {
     // Map to collect screen coordinates of rendered objects (for hit-testing / taps)
     final Map<String, Offset> renderedOffsets = {};
 
-    // 3.5. Draw glowing celestial constellation artwork figures
+    // 3.5. Draw subtle celestial constellation artwork figures
     if (style.showConstellationArt &&
         (projection.fieldOfView <= 70.0 || selectedStarId != null) &&
         constellationImages != null &&
@@ -101,23 +130,33 @@ class StarMapPainter extends CustomPainter {
       _drawConstellations(canvas, renderedOffsets);
     }
 
-    _drawAsterisms(canvas);
+    // 5. Draw faint star-hopping reference stars ONLY at deep/full zoom
+    if (starHoppingStars.isNotEmpty &&
+        (projection.fieldOfView <= starHoppingMaxFov ||
+            (selectedStarId != null &&
+                starHoppingPositions.containsKey(selectedStarId)))) {
+      _drawStarHoppingStars(canvas, renderedOffsets);
+    }
 
-    // 5. Draw stars and glows
-    _drawStars(canvas, renderedOffsets);
+    // 5b. Draw primary stars (optical Airy cores, no GPU blur passes)
+    _drawStars(canvas, renderedOffsets, drawLabels: false);
 
-    // 6. Draw every Solar System body inside the current view.
+    // 6. Draw Solar System bodies & reserve highest-priority label bounds
     _drawPlanets(canvas, renderedOffsets);
 
-    _drawDeepSkyObjects(canvas, renderedOffsets);
-    _drawMeteorShowers(canvas, renderedOffsets);
-
-    // 7. Draw constellation names
+    // 7. Priority-ordered collision-aware labels:
+    //    planets (already placed) -> bright stars -> constellations -> deep sky -> asterisms -> meteors
+    if (style.showStarLabels) {
+      _drawStarLabels(canvas, renderedOffsets);
+    }
     if (style.showConstellationNames) {
       _drawConstellationNames(canvas, renderedOffsets);
     }
+    _drawDeepSkyObjects(canvas, renderedOffsets);
+    _drawAsterisms(canvas);
+    _drawMeteorShowers(canvas, renderedOffsets);
 
-    // 8. Draw selection reticle
+    // 8. Draw precision selection reticle (or off-screen directional pointer)
     if (selectedStarId != null) {
       _drawSelectionReticle(canvas, renderedOffsets);
     }
@@ -142,7 +181,7 @@ class StarMapPainter extends CustomPainter {
   void _drawCelestialGrid(Canvas canvas, Size size) {
     final gridPaint = Paint()
       ..color = style.gridLineColor
-      ..strokeWidth = 1.0
+      ..strokeWidth = 0.65
       ..style = PaintingStyle.stroke;
 
     // Altitude rings at 30° and 60°
@@ -184,12 +223,39 @@ class StarMapPainter extends CustomPainter {
       }
       canvas.drawPath(path, gridPaint);
     }
+
+    // Quiet degree markers along the altitude rings in front of the viewer
+    final altLabelStyle = TextStyle(
+      color: (style.nightMode
+              ? const Color(0x88FF4444)
+              : AstroTrackColors.textMuted)
+          .withValues(alpha: 0.42),
+      fontSize: 9.0,
+      fontWeight: FontWeight.w500,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final labelAz = (projection.centerAzimuth / 45.0).round() * 45.0;
+    for (final alt in [30.0, 60.0]) {
+      final pt = projection.projectCoordinates(labelAz, alt);
+      if (pt != null &&
+          pt.dx > 58 &&
+          pt.dx < size.width - 28 &&
+          pt.dy > 90 &&
+          pt.dy < size.height - 96) {
+        final tp = _layoutLabel(
+          '${alt.toInt()}°',
+          altLabelStyle,
+          size.width * 0.25,
+        );
+        tp.paint(canvas, pt + Offset(4.0, -tp.height - 1.0));
+      }
+    }
   }
 
   void _drawHorizonAndCardinals(Canvas canvas, Size size) {
     final horizonPaint = Paint()
       ..color = style.horizonLineColor
-      ..strokeWidth = 1.8
+      ..strokeWidth = 1.25
       ..style = PaintingStyle.stroke;
 
     final horizonPath = Path();
@@ -209,6 +275,20 @@ class StarMapPainter extends CustomPainter {
     }
     canvas.drawPath(horizonPath, horizonPaint);
 
+    // Fine compass tick marks every 15° along the horizon
+    final tickPaint = Paint()
+      ..color = style.horizonLineColor.withValues(alpha: 0.55)
+      ..strokeWidth = 0.9
+      ..style = PaintingStyle.stroke;
+    for (double az = 0.0; az < 360.0; az += 15.0) {
+      final isMajor = az % 45.0 == 0.0;
+      final ptBottom = projection.projectCoordinates(az, isMajor ? -0.9 : -0.45);
+      final ptTop = projection.projectCoordinates(az, isMajor ? 0.9 : 0.45);
+      if (ptBottom != null && ptTop != null) {
+        canvas.drawLine(ptBottom, ptTop, tickPaint);
+      }
+    }
+
     // Cardinal directions
     const cardinals = [
       (az: 0.0, label: 'N'),
@@ -221,6 +301,21 @@ class StarMapPainter extends CustomPainter {
       (az: 315.0, label: 'NW'),
     ];
 
+    final majorStyle = TextStyle(
+      color: style.cardinalColor,
+      fontSize: 13.0,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 1.0,
+      shadows: _shadowDark,
+    );
+    final intercardinalStyle = TextStyle(
+      color: style.cardinalColor.withValues(alpha: 0.72),
+      fontSize: 10.0,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.6,
+      shadows: _shadowDark,
+    );
+
     for (final c in cardinals) {
       final pt = projection.projectCoordinates(c.az, 0.0);
       if (pt != null &&
@@ -228,29 +323,21 @@ class StarMapPainter extends CustomPainter {
           pt.dx <= size.width + 20 &&
           pt.dy >= -20 &&
           pt.dy <= size.height + 20) {
-        final tp = TextPainter(
-          text: TextSpan(
-            text: c.label,
-            style: TextStyle(
-              color: style.cardinalColor,
-              fontSize: c.label.length == 1 ? 14.0 : 11.0,
-              fontWeight: FontWeight.bold,
-              shadows: const [Shadow(color: Colors.black, blurRadius: 4.0)],
-            ),
-          ),
-          textDirection: TextDirection.ltr,
-        )..layout();
-        final topLeft = pt - Offset(tp.width / 2.0, tp.height + 4.0);
-        final labelRect = topLeft & tp.size;
-        if (!_labelRects.any((rect) => rect.overlaps(labelRect))) {
-          _labelRects.add(labelRect);
-          tp.paint(canvas, topLeft);
-        }
+        final tp = _layoutLabel(
+          c.label,
+          c.label.length == 1 ? majorStyle : intercardinalStyle,
+          _paintSize.width * 0.75,
+        );
+        final topLeft = pt - Offset(tp.width / 2.0, tp.height + 6.0);
+        tp.paint(canvas, topLeft);
+        _placedLabels.add(
+          Rect.fromLTWH(topLeft.dx, topLeft.dy, tp.width, tp.height).inflate(2),
+        );
       }
     }
   }
 
-  double get _starMagnitudeLimit {
+  double _computeStarMagnitudeLimit() {
     final fovLimit = projection.fieldOfView > 95
         ? 1.5
         : (projection.fieldOfView > 75
@@ -294,58 +381,52 @@ class StarMapPainter extends CustomPainter {
     TextStyle textStyle, {
     bool centered = false,
     bool force = false,
-    bool avoidOverlap = true,
+    double padding = 3.0,
   }) {
     if (text.isEmpty) return false;
+    final painter = _layoutLabel(text, textStyle, _paintSize.width * 0.75);
+    final topLeft = centered
+        ? anchor - Offset(painter.width / 2.0, painter.height / 2.0)
+        : anchor + Offset(7.0, -painter.height / 2.0);
+    final rect = Rect.fromLTWH(
+      topLeft.dx,
+      topLeft.dy,
+      painter.width,
+      painter.height,
+    ).inflate(padding);
+
+    if (!force) {
+      for (final existing in _placedLabels) {
+        if (existing.overlaps(rect)) return false;
+      }
+    }
+    _placedLabels.add(rect);
+    painter.paint(canvas, topLeft);
+    return true;
+  }
+
+  static TextPainter _layoutLabel(
+    String text,
+    TextStyle style,
+    double maxWidth,
+  ) {
+    final key = (text, style, maxWidth);
+    final cached = _labelPainterCache.remove(key);
+    if (cached != null) {
+      _labelPainterCache[key] = cached;
+      return cached;
+    }
+
     final painter = TextPainter(
-      text: TextSpan(text: text, style: textStyle),
+      text: TextSpan(text: text, style: style),
       textDirection: TextDirection.ltr,
       maxLines: 1,
-    )..layout(maxWidth: _paintSize.width * 0.75);
-    final w = painter.width;
-    final h = painter.height;
-    final candidates = centered
-        ? [
-            anchor - Offset(w / 2, h / 2),
-            anchor + Offset(8, -h / 2),
-            anchor - Offset(w + 8, h / 2),
-            anchor + Offset(-w / 2, -h - 6),
-            anchor + Offset(-w / 2, 6),
-          ]
-        : [
-            anchor + Offset(8, -h / 2),
-            anchor - Offset(w + 8, h / 2),
-            anchor + Offset(-w / 2, -h - 7),
-            anchor + Offset(-w / 2, 7),
-          ];
-
-    if (!avoidOverlap) {
-      // Keep object labels at one stable offset while the map moves. Dynamic
-      // collision-based candidate selection makes labels hop between sides.
-      painter.paint(canvas, candidates.first);
-      return true;
+    )..layout(maxWidth: maxWidth);
+    if (_labelPainterCache.length >= 1024) {
+      _labelPainterCache.remove(_labelPainterCache.keys.first);
     }
-
-    Rect? chosen;
-    for (final topLeft in candidates) {
-      final rect = topLeft & Size(w, h);
-      if (rect.left < 2 ||
-          rect.top < 2 ||
-          rect.right > _paintSize.width - 2 ||
-          rect.bottom > _paintSize.height - 2) {
-        continue;
-      }
-      if (_labelRects.any((existing) => existing.overlaps(rect))) continue;
-      chosen = rect;
-      break;
-    }
-    if (chosen == null && force && candidates.isNotEmpty) {
-      chosen = candidates.first & Size(w, h);
-    }
-    if (chosen == null) return false;
-    _labelRects.add(chosen);
-    painter.paint(canvas, chosen.topLeft);
-    return true;
+    _labelPainterCache[key] = painter;
+    return painter;
   }
 
   void _drawMilkyWayPlane(Canvas canvas) {
@@ -368,85 +449,29 @@ class StarMapPainter extends CustomPainter {
       }
     }
 
-    // Build the galaxy from its projected galactic plane, keeping the cloud
-    // shape anchored to the same sky coordinates as the stars and objects.
-    final outerBand = Paint()
-      ..color =
-          (style.nightMode ? const Color(0xFFFF3333) : const Color(0xFF75628F))
-              .withValues(alpha: style.nightMode ? 0.10 : 0.17)
-      ..strokeWidth = shortestSide * 0.16
+    // Layered feathered galactic plane glow avoids harsh flat stripe edges
+    // and costs zero GPU blur passes.
+    final layers = style.nightMode
+        ? const [
+            (0.20, 0x09FF2222),
+            (0.11, 0x0AFF3333),
+            (0.05, 0x0CFF4444),
+          ]
+        : const [
+            (0.24, 0x093A5270),
+            (0.14, 0x0B4B6B8F),
+            (0.075, 0x0B6D92B5),
+            (0.028, 0x0DA8C7E2),
+          ];
+    final bandPaint = Paint()
       ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, shortestSide * 0.045);
-    final innerBand = Paint()
-      ..color =
-          (style.nightMode ? const Color(0xFFFF5555) : const Color(0xFFB17AA8))
-              .withValues(alpha: style.nightMode ? 0.07 : 0.10)
-      ..strokeWidth = shortestSide * 0.07
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, shortestSide * 0.022);
-    final coreBand = Paint()
-      ..color =
-          (style.nightMode ? const Color(0xFFFF7777) : const Color(0xFFD6B9D8))
-              .withValues(alpha: style.nightMode ? 0.035 : 0.055)
-      ..strokeWidth = shortestSide * 0.018
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, shortestSide * 0.009);
-    canvas.drawPath(path, outerBand);
-    canvas.drawPath(path, innerBand);
-    canvas.drawPath(path, coreBand);
-
-    // A few soft clouds add depth without using a screen-sized image texture.
-    const cloudFractions = [0.16, 0.39, 0.63, 0.86];
-    const cloudColors = [
-      Color(0xFF8E78C4),
-      Color(0xFFE08094),
-      Color(0xFF8E76B7),
-      Color(0xFFE3B47B),
-    ];
-    for (var cloudIndex = 0; cloudIndex < cloudFractions.length; cloudIndex++) {
-      final index =
-          ((milkyWayPlanePositions.length - 1) * cloudFractions[cloudIndex])
-              .round();
-      final center = projection.projectSkyPosition(
-        milkyWayPlanePositions[index],
-      );
-      final before = projection.projectSkyPosition(
-        milkyWayPlanePositions[math.max(0, index - 1)],
-      );
-      final after = projection.projectSkyPosition(
-        milkyWayPlanePositions[math.min(
-          milkyWayPlanePositions.length - 1,
-          index + 1,
-        )],
-      );
-      if (center == null || before == null || after == null) continue;
-
-      final cloudColor = style.nightMode
-          ? const Color(0xFFFF3333)
-          : cloudColors[cloudIndex];
-      final cloudRect = Rect.fromCenter(
-        center: Offset.zero,
-        width: shortestSide * 0.24,
-        height: shortestSide * 0.13,
-      );
-      final cloudPaint = Paint()
-        ..shader = RadialGradient(
-          colors: [
-            cloudColor.withValues(alpha: style.nightMode ? 0.065 : 0.16),
-            cloudColor.withValues(alpha: style.nightMode ? 0.025 : 0.06),
-            Colors.transparent,
-          ],
-          stops: const [0.0, 0.48, 1.0],
-        ).createShader(cloudRect);
-
-      canvas.save();
-      canvas.translate(center.dx, center.dy);
-      canvas.rotate(math.atan2(after.dy - before.dy, after.dx - before.dx));
-      canvas.drawOval(cloudRect, cloudPaint);
-      canvas.restore();
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+    for (final (widthFactor, argb) in layers) {
+      bandPaint
+        ..color = Color(argb)
+        ..strokeWidth = shortestSide * widthFactor;
+      canvas.drawPath(path, bandPaint);
     }
   }
 
@@ -491,19 +516,10 @@ class StarMapPainter extends CustomPainter {
                   (65.0 / projection.fieldOfView))
               .clamp(125.0, 420.0);
 
-      // Ethereal backing nebula aura behind the mythological figure
-      final auraPaint = Paint()
-        ..color =
-            (style.nightMode
-                    ? const Color(0xFFFF2222)
-                    : (isSelected
-                          ? AstroTrackColors.accent
-                          : const Color(0xFF589BFF)))
-                .withValues(alpha: isSelected ? 0.16 : 0.045)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 16.0);
-      canvas.drawCircle(pt, artSize * 0.34, auraPaint);
-
-      final paint = Paint()..color = Colors.white.withValues(alpha: alpha);
+      final paint = Paint()
+        ..color = Colors.white.withValues(alpha: alpha)
+        ..filterQuality = FilterQuality.medium
+        ..blendMode = style.nightMode ? BlendMode.srcOver : BlendMode.screen;
 
       if (style.nightMode) {
         paint.colorFilter = const ColorFilter.mode(
@@ -531,9 +547,9 @@ class StarMapPainter extends CustomPainter {
 
     final selectedLinePaint = Paint()
       ..color = style.nightMode
-          ? const Color(0xFFFF4444)
-          : AstroTrackColors.accent
-      ..strokeWidth = 2.4
+          ? const Color(0xFFFF453A)
+          : const Color(0xFFD4EEF9)
+      ..strokeWidth = 2.0
       ..style = PaintingStyle.stroke;
 
     for (final con in constellations) {
@@ -736,7 +752,6 @@ class StarMapPainter extends CustomPainter {
           label,
           point + Offset(diameterX / 2.0 + 3.0, 0),
           labelStyle,
-          force: selected,
         );
       }
     }
@@ -782,19 +797,108 @@ class StarMapPainter extends CustomPainter {
     }
   }
 
-  void _drawStars(Canvas canvas, Map<String, Offset> offsetCache) {
-    final textStyle = TextStyle(
-      color: style.textColor,
-      fontSize: 10.5,
-      fontWeight: FontWeight.w500,
-      shadows: const [Shadow(color: Colors.black, blurRadius: 3.0)],
+  void _drawStarHoppingStars(
+    Canvas canvas,
+    Map<String, Offset> offsetCache,
+  ) {
+    final fov = projection.fieldOfView;
+    final fade = fov <= starHoppingFullFov
+        ? 1.0
+        : ((starHoppingMaxFov - fov) /
+                  (starHoppingMaxFov - starHoppingFullFov))
+              .clamp(0.0, 1.0);
+    // Progressive magnitude limit keeps wide zoom airy and full zoom richly populated:
+    //  - FOV 30° -> 21°: mag <= 6.0
+    //  - FOV 21° -> 14°: mag <= 6.6
+    //  - FOV <= 14°:     mag <= 7.0 (all 15,326 star-hopping stars)
+    final fovMagLimit = fov <= 14.0
+        ? 7.05
+        : (fov <= 21.0
+              ? 6.0 + ((21.0 - fov) / 7.0) * 1.05
+              : 6.0);
+    final magLimit = math.min(
+      math.max(style.limitingMagnitude, fovMagLimit),
+      7.05,
     );
+    final corePaint = Paint()..style = PaintingStyle.fill;
+
+    for (final star in starHoppingStars) {
+      final isSelected = star.id == selectedStarId;
+      if (!isSelected && (fade <= 0.0 || star.apparentMagnitude > magLimit)) {
+        continue;
+      }
+      final pos = starHoppingPositions[star.id];
+      if (pos == null) continue;
+      final pt = projection.projectSkyPosition(pos);
+      if (pt == null ||
+          pt.dx < 0 ||
+          pt.dx > _paintSize.width ||
+          pt.dy < 0 ||
+          pt.dy > _paintSize.height) {
+        continue;
+      }
+
+      offsetCache[star.id] = pt;
+      final magAlpha = ((7.4 - star.apparentMagnitude) / 4.8).clamp(0.24, 0.92);
+      final alpha = isSelected ? 1.0 : magAlpha * fade;
+      final radius = (2.15 - (star.apparentMagnitude - 2.0) * 0.27).clamp(
+        0.75,
+        2.0,
+      );
+      corePaint.color = (style.nightMode ? const Color(0xFFFF453A) : star.color)
+          .withValues(alpha: alpha);
+      canvas.drawCircle(pt, radius, corePaint);
+
+      if (isSelected && style.showStarLabels) {
+        _drawLabel(
+          canvas,
+          star.id,
+          pt + Offset(radius + 3.0, 0),
+          TextStyle(
+            color: style.textColor,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            shadows: _shadowDark,
+          ),
+          force: true,
+        );
+      }
+    }
+  }
+
+  void _drawStars(
+    Canvas canvas,
+    Map<String, Offset> offsetCache, {
+    bool drawLabels = true,
+  }) {
+    final corePaint = Paint()..style = PaintingStyle.fill;
+    final innerCorePaint = Paint()..style = PaintingStyle.fill;
+    final haloPaint = Paint()..style = PaintingStyle.fill;
+    final spritePaint = Paint()
+      ..filterQuality = FilterQuality.medium
+      ..blendMode = style.nightMode ? BlendMode.srcOver : BlendMode.screen;
+    if (style.nightMode) {
+      spritePaint.colorFilter = const ColorFilter.mode(
+        Color(0xFFFF3B30),
+        BlendMode.srcATop,
+      );
+    }
+    final spikePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    final labelStyle = drawLabels
+        ? TextStyle(
+            color: style.nightMode ? style.textColor : AstroTrackColors.warm,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w500,
+            letterSpacing: 0.2,
+            shadows: _shadowDark,
+          )
+        : null;
 
     for (final star in stars) {
       final isSelected = star.id == selectedStarId;
 
-      // Declutter: hide the least famous stars unless explicitly selected by the user!
-      // This keeps the sky clean while allowing any star to be discovered via search.
       if (style.hideLeastFamousStars &&
           projection.fieldOfView > 80.0 &&
           !star.isFamous &&
@@ -802,7 +906,7 @@ class StarMapPainter extends CustomPainter {
         continue;
       }
 
-      if (star.apparentMagnitude > _starMagnitudeLimit && !isSelected) {
+      if (star.apparentMagnitude > _starMagLimitCache && !isSelected) {
         continue;
       }
 
@@ -818,41 +922,75 @@ class StarMapPainter extends CustomPainter {
       final alpha = style.getStarAlpha(star.apparentMagnitude);
       final starColor = style.nightMode ? const Color(0xFFFF4444) : star.color;
 
-      // Glow for bright stars (magnitude <= 2.0)
-      if (star.apparentMagnitude <= 2.0) {
-        final glowRadius = radius * (star.apparentMagnitude <= 0.0 ? 3.2 : 2.2);
-        final glowPaint = Paint()
-          ..color = starColor.withValues(alpha: alpha * 0.28)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.5);
-        canvas.drawCircle(pt, glowRadius, glowPaint);
+      final ui.Image? sprite =
+          (starSprites != null && (star.apparentMagnitude <= 2.4 || isSelected))
+          ? starSprites![StarSpriteService.classify(star)]
+          : null;
+      if (sprite != null) {
+        final spriteScale = star.apparentMagnitude <= -0.5
+            ? 8.4
+            : star.apparentMagnitude <= 0.5
+            ? 7.2
+            : star.apparentMagnitude <= 1.5
+            ? 6.0
+            : 5.0;
+        final spriteSize = (radius * spriteScale).clamp(16.0, 56.0);
+        spritePaint.color = Colors.white.withValues(
+          alpha: (alpha * (isSelected ? 1.0 : 0.92)).clamp(0.0, 1.0),
+        );
+        canvas.drawImageRect(
+          sprite,
+          Rect.fromLTWH(
+            0,
+            0,
+            sprite.width.toDouble(),
+            sprite.height.toDouble(),
+          ),
+          Rect.fromCenter(center: pt, width: spriteSize, height: spriteSize),
+          spritePaint,
+        );
+      } else {
+        // Zero-blur optical Airy halo for bright stars (fallback / fast path)
+        if (star.apparentMagnitude <= 1.2) {
+          final magFactor = star.apparentMagnitude <= 0.0 ? 3.0 : 2.15;
+          haloPaint.color = starColor.withValues(alpha: alpha * 0.14);
+          canvas.drawCircle(pt, radius * magFactor, haloPaint);
+          haloPaint.color = starColor.withValues(alpha: alpha * 0.26);
+          canvas.drawCircle(pt, radius * (magFactor * 0.56), haloPaint);
+        }
+
+        // Delicate tapering diffraction spikes only for magnitude <= 0.2 landmarks
+        if (star.apparentMagnitude <= 0.2) {
+          final spikeLen = star.apparentMagnitude <= -0.5 ? 11.5 : 7.5;
+          spikePaint
+            ..color = starColor.withValues(alpha: alpha * 0.28)
+            ..strokeWidth = 0.7;
+          canvas.drawLine(
+            pt + Offset(-spikeLen, 0),
+            pt + Offset(spikeLen, 0),
+            spikePaint,
+          );
+          canvas.drawLine(
+            pt + Offset(0, -spikeLen),
+            pt + Offset(0, spikeLen),
+            spikePaint,
+          );
+        }
+
+        // Tinted outer star body + hot bright center for natural optical depth
+        corePaint.color = starColor.withValues(alpha: alpha);
+        canvas.drawCircle(pt, radius, corePaint);
+        if (radius >= 2.2) {
+          innerCorePaint.color =
+              (style.nightMode ? const Color(0xFFFFAAAA) : Colors.white)
+                  .withValues(alpha: alpha * 0.85);
+          canvas.drawCircle(pt, radius * 0.48, innerCorePaint);
+        }
       }
 
-      // Keep diffraction flares for only the brightest landmark stars.
-      if (star.apparentMagnitude <= 0.8) {
-        final flareLength = star.apparentMagnitude <= 0.0 ? 12.0 : 7.0;
-        final flarePaint = Paint()
-          ..color = starColor.withValues(alpha: alpha * 0.24)
-          ..strokeWidth = star.apparentMagnitude <= 0.0 ? 0.9 : 0.65;
-        canvas.drawLine(
-          pt + Offset(-flareLength, 0),
-          pt + Offset(flareLength, 0),
-          flarePaint,
-        );
-        canvas.drawLine(
-          pt + Offset(0, -flareLength),
-          pt + Offset(0, flareLength),
-          flarePaint,
-        );
-      }
-
-      // Star core
-      final corePaint = Paint()
-        ..color = starColor.withValues(alpha: alpha)
-        ..style = PaintingStyle.fill;
-      canvas.drawCircle(pt, radius, corePaint);
-
-      // Star label: only show for iconic bright stars (magnitude <= 1.5) or explicitly selected star
-      if (style.showStarLabels &&
+      if (drawLabels &&
+          labelStyle != null &&
+          style.showStarLabels &&
           (star.apparentMagnitude <= 1.5 || isSelected) &&
           (projection.fieldOfView <= 85.0 || isSelected)) {
         final label = star.commonName ?? star.bayerDesignation ?? '';
@@ -860,12 +998,49 @@ class StarMapPainter extends CustomPainter {
           _drawLabel(
             canvas,
             label,
-            pt + Offset(radius + 3.0, 0),
-            textStyle,
+            pt + Offset(radius + 2.5, 0),
+            labelStyle,
             force: isSelected,
           );
         }
       }
+    }
+  }
+
+  void _drawStarLabels(Canvas canvas, Map<String, Offset> offsetCache) {
+    final labelStyle = TextStyle(
+      color: style.nightMode ? style.textColor : AstroTrackColors.warm,
+      fontSize: 10.5,
+      fontWeight: FontWeight.w500,
+      letterSpacing: 0.15,
+      shadows: _shadowDark,
+    );
+    for (final star in stars) {
+      final isSelected = star.id == selectedStarId;
+      if (!isSelected &&
+          (star.apparentMagnitude > 1.5 || projection.fieldOfView > 85.0)) {
+        continue;
+      }
+      if (!isSelected && star.apparentMagnitude > _starMagLimitCache) {
+        continue;
+      }
+      final pt = offsetCache[star.id];
+      if (pt == null) continue;
+      final label = star.commonName ?? star.bayerDesignation ?? '';
+      if (label.isEmpty) continue;
+      final radius = style.getStarRadius(star.apparentMagnitude);
+      _drawLabel(
+        canvas,
+        label,
+        pt + Offset(radius + 2.5, 0),
+        isSelected
+            ? labelStyle.copyWith(
+                color: style.textColor,
+                fontWeight: FontWeight.w600,
+              )
+            : labelStyle,
+        force: isSelected,
+      );
     }
   }
 
@@ -893,44 +1068,55 @@ class StarMapPainter extends CustomPainter {
 
       offsetCache[planet.id] = pt;
 
-      final img = planetImages?[planet.type];
+      final img =
+          planetImagesById?[planet.id.toUpperCase()] ??
+          planetImages?[planet.type];
       var markerRadius = 10.0;
       if (img != null) {
-        // Render photorealistic 3D planet image instead of a dot!
+        // Render photorealistic Solar System sprite instead of a dot!
         double renderSize;
         if (planet.isSun) {
-          renderSize = 48.0;
+          renderSize = 54.0;
         } else if (planet.type == PlanetType.saturn) {
-          renderSize = 52.0; // wider to accommodate tilted rings!
+          renderSize = 62.0; // wider to accommodate full Cassini ring span!
+        } else if (planet.type == PlanetType.uranus) {
+          renderSize = 40.0; // accommodates delicate vertical ice rings!
         } else if (planet.type == PlanetType.jupiter) {
-          renderSize = 36.0;
+          renderSize = 38.0;
+        } else if (planet.type == PlanetType.comet) {
+          renderSize = 36.0; // comet coma + tail sweep
         } else if (planet.isMoon) {
-          renderSize = 28.0;
+          renderSize = 30.0;
         } else if (planet.type == PlanetType.venus) {
           renderSize = 26.0;
         } else if (planet.type == PlanetType.mars) {
-          renderSize = 24.0;
+          renderSize = 25.0;
         } else if (planet.type == PlanetType.mercury) {
-          renderSize = 20.0;
+          renderSize = 21.0;
         } else if (planet.type == PlanetType.pluto) {
-          renderSize = 16.0;
+          renderSize = 18.0;
+        } else if (planet.isGalileanMoon) {
+          renderSize = 14.0;
+        } else if (isMinorBody) {
+          renderSize = 18.0;
         } else {
-          renderSize = 26.0; // Uranus, Neptune
+          renderSize = 26.0; // Neptune
         }
         markerRadius = renderSize / 2.0;
 
-        // Atmosphere halo glow behind planet
-        final haloPaint = Paint()
-          ..color =
-              (style.nightMode
-                      ? const Color(0xFFFF3333)
-                      : (planet.isSun ? const Color(0xFFFFD700) : color))
-                  .withValues(alpha: planet.isSun ? 0.45 : 0.28)
-          ..maskFilter = MaskFilter.blur(
-            BlurStyle.normal,
-            planet.isSun ? 14.0 : 6.0,
-          );
-        canvas.drawCircle(pt, renderSize * 0.58, haloPaint);
+        // Soft layered optical halo (no GPU MaskFilter.blur stall)
+        final haloColor = style.nightMode
+            ? const Color(0xFFFF3333)
+            : (planet.isSun ? const Color(0xFFFFC95C) : color);
+        final haloPaint = Paint()..style = PaintingStyle.fill;
+        haloPaint.color = haloColor.withValues(
+          alpha: planet.isSun ? 0.16 : 0.08,
+        );
+        canvas.drawCircle(pt, renderSize * (planet.isSun ? 0.68 : 0.60), haloPaint);
+        haloPaint.color = haloColor.withValues(
+          alpha: planet.isSun ? 0.22 : 0.12,
+        );
+        canvas.drawCircle(pt, renderSize * (planet.isSun ? 0.50 : 0.48), haloPaint);
 
         // Draw the textured 3D planet image
         final dstRect = Rect.fromCenter(
@@ -944,7 +1130,7 @@ class StarMapPainter extends CustomPainter {
           img.width.toDouble(),
           img.height.toDouble(),
         );
-        final imgPaint = Paint();
+        final imgPaint = Paint()..filterQuality = FilterQuality.high;
         if (style.nightMode) {
           imgPaint.colorFilter = const ColorFilter.mode(
             Color(0xFFFF3333),
@@ -953,29 +1139,29 @@ class StarMapPainter extends CustomPainter {
         }
         canvas.drawImageRect(img, srcRect, dstRect, imgPaint);
       } else if (planet.isSun) {
-        // Fallback: Radiant golden corona & disk
+        // Fallback: Radiant golden corona & disk (zero-blur concentric rings)
         markerRadius = 24.0;
-        final coronaPaint = Paint()
-          ..color = color.withValues(alpha: 0.25)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12.0);
-        canvas.drawCircle(pt, 24.0, coronaPaint);
-
-        final midGlow = Paint()
-          ..color = color.withValues(alpha: 0.5)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6.0);
-        canvas.drawCircle(pt, 16.0, midGlow);
-
-        final corePaint = Paint()..color = color;
-        canvas.drawCircle(pt, 11.0, corePaint);
+        canvas.drawCircle(
+          pt,
+          24.0,
+          Paint()..color = color.withValues(alpha: 0.14),
+        );
+        canvas.drawCircle(
+          pt,
+          16.5,
+          Paint()..color = color.withValues(alpha: 0.30),
+        );
+        canvas.drawCircle(pt, 11.0, Paint()..color = color);
       } else if (planet.isMoon) {
         // Fallback: Lunar disk with phase illumination
         markerRadius = 15.0;
-        final moonGlow = Paint()
-          ..color = color.withValues(alpha: 0.2)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8.0);
-        canvas.drawCircle(pt, 15.0, moonGlow);
+        canvas.drawCircle(
+          pt,
+          15.5,
+          Paint()..color = color.withValues(alpha: 0.14),
+        );
 
-        final darkPaint = Paint()..color = const Color(0xFF263238);
+        final darkPaint = Paint()..color = const Color(0xFF1E242B);
         canvas.drawCircle(pt, 10.0, darkPaint);
 
         final litPaint = Paint()..color = color;
@@ -994,17 +1180,18 @@ class StarMapPainter extends CustomPainter {
       } else if (planet.type == PlanetType.saturn) {
         // Fallback Saturn: Disk with dual ring system
         markerRadius = 16.0;
-        final ringGlow = Paint()
-          ..color = color.withValues(alpha: 0.25)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5.0);
-        canvas.drawCircle(pt, 14.0, ringGlow);
+        canvas.drawCircle(
+          pt,
+          14.0,
+          Paint()..color = color.withValues(alpha: 0.12),
+        );
 
         final ringPaint = Paint()
-          ..color = color.withValues(alpha: 0.85)
+          ..color = color.withValues(alpha: 0.82)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.2;
+          ..strokeWidth = 2.0;
         final innerRingPaint = Paint()
-          ..color = color.withValues(alpha: 0.45)
+          ..color = color.withValues(alpha: 0.42)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.0;
 
@@ -1015,27 +1202,25 @@ class StarMapPainter extends CustomPainter {
         canvas.drawOval(const Rect.fromLTWH(-12, -3.5, 24, 7), innerRingPaint);
         canvas.restore();
 
-        final saturnPaint = Paint()..color = color;
-        canvas.drawCircle(pt, 6.5, saturnPaint);
+        canvas.drawCircle(pt, 6.5, Paint()..color = color);
       } else if (planet.type == PlanetType.jupiter) {
         markerRadius = 16.0;
-        final outerAura = Paint()
-          ..color = color.withValues(alpha: 0.3)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10.0);
-        canvas.drawCircle(pt, 16.0, outerAura);
-
-        final midGlow = Paint()
-          ..color = color.withValues(alpha: 0.55)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0);
-        canvas.drawCircle(pt, 11.0, midGlow);
-
-        final corePaint = Paint()..color = color;
-        canvas.drawCircle(pt, 8.0, corePaint);
+        canvas.drawCircle(
+          pt,
+          16.0,
+          Paint()..color = color.withValues(alpha: 0.12),
+        );
+        canvas.drawCircle(
+          pt,
+          11.2,
+          Paint()..color = color.withValues(alpha: 0.24),
+        );
+        canvas.drawCircle(pt, 8.0, Paint()..color = color);
 
         final bandPaint = Paint()
-          ..color = const Color(0xFFD78B45).withValues(alpha: 0.8)
+          ..color = const Color(0xFFD78B45).withValues(alpha: 0.78)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6;
+          ..strokeWidth = 1.4;
         canvas.drawLine(
           pt + const Offset(-6.2, -1.8),
           pt + const Offset(6.2, -1.8),
@@ -1048,46 +1233,45 @@ class StarMapPainter extends CustomPainter {
         );
       } else if (planet.type == PlanetType.pluto) {
         markerRadius = 5.0;
-        final glowPaint = Paint()
-          ..color = color.withValues(alpha: 0.3)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.0);
-        canvas.drawCircle(pt, 5.0, glowPaint);
-
-        final corePaint = Paint()..color = color;
-        canvas.drawCircle(pt, 3.5, corePaint);
+        canvas.drawCircle(
+          pt,
+          5.5,
+          Paint()..color = color.withValues(alpha: 0.18),
+        );
+        canvas.drawCircle(pt, 3.2, Paint()..color = color);
       } else {
         markerRadius = 9.0;
-        final glowPaint = Paint()
-          ..color = color.withValues(alpha: 0.35)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0);
-        canvas.drawCircle(pt, 9.0, glowPaint);
-
-        final corePaint = Paint()..color = color;
-        canvas.drawCircle(pt, 5.5, corePaint);
+        canvas.drawCircle(
+          pt,
+          9.5,
+          Paint()..color = color.withValues(alpha: 0.18),
+        );
+        canvas.drawCircle(pt, 5.2, Paint()..color = color);
       }
 
-      // Planet label: Symbol + Name
+      // Planet label: clean name (prioritized, never clipped by star labels)
       final labelVisible = planet.isGalileanMoon
           ? projection.fieldOfView <= 27.0 || isSelected
           : (isMinorBody ? projection.fieldOfView <= 40.0 || isSelected : true);
-      if ((style.showStarLabels && labelVisible) || isSelected) {
-        final labelText =
-            '${planet.symbol} ${planet.name}'
-            '${pos.altitude < 0 ? ' (below horizon)' : ''}';
+      if (((style.showStarLabels && labelVisible) && pos.altitude >= 0) ||
+          isSelected) {
+        final labelText = planet.name;
         _drawLabel(
           canvas,
           labelText,
-          pt + Offset(markerRadius - 4.0, -5.0),
+          pt + Offset(markerRadius - 4.0, -4.0),
           TextStyle(
             color: style.nightMode
                 ? Colors.redAccent
-                : (pos.altitude < 0 ? color.withValues(alpha: 0.65) : color),
-            fontSize: 11.0,
-            fontWeight: FontWeight.bold,
-            shadows: const [Shadow(color: Colors.black, blurRadius: 4.0)],
+                : (pos.altitude < 0
+                      ? style.textColor.withValues(alpha: 0.65)
+                      : style.textColor),
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.2,
+            shadows: _shadowDark,
           ),
           force: isSelected,
-          avoidOverlap: false,
         );
       }
     }
@@ -1095,11 +1279,11 @@ class StarMapPainter extends CustomPainter {
 
   void _drawConstellationNames(Canvas canvas, Map<String, Offset> offsetCache) {
     final conTextStyle = TextStyle(
-      color: style.secondaryTextColor,
-      fontSize: projection.fieldOfView <= 50.0 ? 13.0 : 12.0,
-      letterSpacing: 0.15,
-      fontWeight: FontWeight.w700,
-      shadows: const [Shadow(color: Colors.black, blurRadius: 4.0)],
+      color: style.secondaryTextColor.withValues(alpha: 0.88),
+      fontSize: projection.fieldOfView <= 50.0 ? 11.5 : 10.5,
+      letterSpacing: 1.1,
+      fontWeight: FontWeight.w600,
+      shadows: _shadowDark,
     );
 
     for (final con in constellations) {
@@ -1121,21 +1305,15 @@ class StarMapPainter extends CustomPainter {
         final styleToUse = isSelected
             ? conTextStyle.copyWith(
                 color: style.selectionColor,
-                fontWeight: FontWeight.bold,
-                fontSize: 14.5,
-                shadows: [
-                  Shadow(
-                    color: style.selectionColor.withValues(alpha: 0.8),
-                    blurRadius: 8.0,
-                  ),
-                  const Shadow(color: Colors.black, blurRadius: 4.0),
-                ],
+                fontWeight: FontWeight.w700,
+                fontSize: 12.5,
+                letterSpacing: 1.3,
               )
             : conTextStyle;
 
         _drawLabel(
           canvas,
-          con.name,
+          con.name.toUpperCase(),
           pt,
           styleToUse,
           centered: true,
@@ -1147,39 +1325,165 @@ class StarMapPainter extends CustomPainter {
 
   void _drawSelectionReticle(Canvas canvas, Map<String, Offset> offsetCache) {
     final pt = offsetCache[selectedStarId];
-    if (pt == null) return;
+    if (pt == null ||
+        pt.dx < 14 ||
+        pt.dx > _paintSize.width - 14 ||
+        pt.dy < 14 ||
+        pt.dy > _paintSize.height - 14) {
+      _drawOffscreenPointer(canvas);
+      return;
+    }
+
+    // Scale bracket radius up smoothly for large bodies (Sun, Saturn, Jupiter)
+    double baseRadius = 21.0;
+    for (final p in planets) {
+      if (p.id == selectedStarId) {
+        if (p.type == PlanetType.saturn) {
+          baseRadius = 34.0;
+        } else if (p.isSun) {
+          baseRadius = 31.0;
+        } else if (p.type == PlanetType.uranus ||
+            p.type == PlanetType.jupiter ||
+            p.type == PlanetType.comet) {
+          baseRadius = 26.0;
+        } else if (p.isMoon) {
+          baseRadius = 23.0;
+        }
+        break;
+      }
+    }
+
+    final pulseAlpha = 0.78 + (0.22 * (1.0 - reticlePulse));
+    final color = style.selectionColor;
+
+    // Soft pulsing outer locator ring so the highlighted body pops unmistakably
+    final haloRingRadius = baseRadius + 7.0 + (reticlePulse * 9.0);
+    canvas.drawCircle(
+      pt,
+      haloRingRadius,
+      Paint()
+        ..color = color.withValues(alpha: 0.24 * (1.0 - reticlePulse))
+        ..strokeWidth = 1.4
+        ..style = PaintingStyle.stroke,
+    );
+    canvas.drawCircle(
+      pt,
+      baseRadius - 2.0,
+      Paint()
+        ..color = color.withValues(alpha: 0.14)
+        ..style = PaintingStyle.fill,
+    );
 
     final reticlePaint = Paint()
-      ..color = style.selectionColor
-      ..strokeWidth = 1.6
+      ..color = color.withValues(alpha: pulseAlpha)
+      ..strokeWidth = 1.85
+      ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;
 
-    const ringRadius = 18.0;
-    // Draw target ring
-    canvas.drawCircle(pt, ringRadius, reticlePaint);
+    // Breathing precision corner-bracket finder reticle in Optical Amber
+    final r = baseRadius + (reticlePulse * 3.5);
+    const arm = 8.0;
+    // Top-left
+    canvas.drawLine(pt + Offset(-r, -r + arm), pt + Offset(-r, -r), reticlePaint);
+    canvas.drawLine(pt + Offset(-r, -r), pt + Offset(-r + arm, -r), reticlePaint);
+    // Top-right
+    canvas.drawLine(pt + Offset(r - arm, -r), pt + Offset(r, -r), reticlePaint);
+    canvas.drawLine(pt + Offset(r, -r), pt + Offset(r, -r + arm), reticlePaint);
+    // Bottom-right
+    canvas.drawLine(pt + Offset(r, r - arm), pt + Offset(r, r), reticlePaint);
+    canvas.drawLine(pt + Offset(r, r), pt + Offset(r - arm, r), reticlePaint);
+    // Bottom-left
+    canvas.drawLine(pt + Offset(-r + arm, r), pt + Offset(-r, r), reticlePaint);
+    canvas.drawLine(pt + Offset(-r, r), pt + Offset(-r, r - arm), reticlePaint);
 
-    // Draw 4 corner reticle ticks
-    const tickLen = 6.0;
-    canvas.drawLine(
-      pt + const Offset(-ringRadius - tickLen, 0),
-      pt + const Offset(-ringRadius, 0),
-      reticlePaint,
+    // 4 delicate inward-pointing locator ticks on the cardinal edges
+    final tickStart = r + 5.5;
+    final tickEnd = r + 1.0;
+    canvas.drawLine(pt + Offset(0, -tickStart), pt + Offset(0, -tickEnd), reticlePaint);
+    canvas.drawLine(pt + Offset(0, tickStart), pt + Offset(0, tickEnd), reticlePaint);
+    canvas.drawLine(pt + Offset(-tickStart, 0), pt + Offset(-tickEnd, 0), reticlePaint);
+    canvas.drawLine(pt + Offset(tickStart, 0), pt + Offset(tickEnd, 0), reticlePaint);
+
+    // Subtle pointer chevron floating above the reticle for instant visual lock
+    final arrowTipY = pt.dy - r - 11.0 - (reticlePulse * 2.5);
+    final arrowPath = Path()
+      ..moveTo(pt.dx - 5.5, arrowTipY - 6.0)
+      ..lineTo(pt.dx, arrowTipY)
+      ..lineTo(pt.dx + 5.5, arrowTipY - 6.0)
+      ..close();
+    canvas.drawPath(
+      arrowPath,
+      Paint()..color = color.withValues(alpha: pulseAlpha),
     );
-    canvas.drawLine(
-      pt + const Offset(ringRadius, 0),
-      pt + const Offset(ringRadius + tickLen, 0),
-      reticlePaint,
+  }
+
+  void _drawOffscreenPointer(Canvas canvas) {
+    final targetPos = selectedTargetPosition;
+    if (targetPos == null || _paintSize.isEmpty) return;
+
+    final bearing = projection.bearingTo(targetPos);
+    final dir = bearing.direction;
+    final center = Offset(_paintSize.width / 2.0, _paintSize.height / 2.0);
+
+    // Keep arrow clear of top HUD & bottom floating dock / info card.
+    const marginX = 36.0;
+    const marginTop = 104.0;
+    const marginBottom = 210.0;
+    final maxRx = math.max(center.dx - marginX, 24.0);
+    final maxRyTop = math.max(center.dy - marginTop, 24.0);
+    final maxRyBottom = math.max(_paintSize.height - marginBottom - center.dy, 24.0);
+
+    final tx = dir.dx.abs() > 1e-5 ? maxRx / dir.dx.abs() : double.infinity;
+    final ty = dir.dy > 1e-5
+        ? maxRyBottom / dir.dy
+        : (dir.dy < -1e-5 ? maxRyTop / (-dir.dy) : double.infinity);
+    final t = math.min(tx, ty);
+    final anchor = center + dir * t;
+
+    final color = style.selectionColor;
+    final pulseAlpha = 0.82 + (0.18 * (1.0 - reticlePulse));
+    final perp = Offset(-dir.dy, dir.dx);
+    final tip = anchor + dir * (10.0 + reticlePulse * 3.0);
+    final baseLeft = anchor - dir * 5.0 + perp * 7.5;
+    final baseRight = anchor - dir * 5.0 - perp * 7.5;
+
+    final chevron = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(baseLeft.dx, baseLeft.dy)
+      ..lineTo(anchor.dx - dir.dx * 1.5, anchor.dy - dir.dy * 1.5)
+      ..lineTo(baseRight.dx, baseRight.dy)
+      ..close();
+    canvas.drawPath(
+      chevron,
+      Paint()..color = color.withValues(alpha: pulseAlpha),
     );
-    canvas.drawLine(
-      pt + const Offset(0, -ringRadius - tickLen),
-      pt + const Offset(0, -ringRadius),
-      reticlePaint,
-    );
-    canvas.drawLine(
-      pt + const Offset(0, ringRadius),
-      pt + const Offset(0, ringRadius + tickLen),
-      reticlePaint,
-    );
+
+    final label = selectedTargetLabel;
+    if (label != null && label.isNotEmpty) {
+      final tp = _layoutLabel(
+        '$label · ${bearing.angleDegrees.round()}°',
+        TextStyle(
+          color: color.withValues(alpha: pulseAlpha),
+          fontSize: 11.0,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.2,
+          shadows: _shadowDark,
+          fontFeatures: AstroTrackType.tabular,
+        ),
+        _paintSize.width * 0.45,
+      );
+      final labelOffset = Offset(
+        (anchor.dx - dir.dx * 22.0 - tp.width / 2.0).clamp(
+          16.0,
+          math.max(16.0, _paintSize.width - tp.width - 16.0),
+        ),
+        (anchor.dy - dir.dy * 18.0 - tp.height / 2.0).clamp(
+          marginTop - 16.0,
+          math.max(marginTop - 16.0, _paintSize.height - marginBottom + 8.0),
+        ),
+      );
+      tp.paint(canvas, labelOffset);
+    }
   }
 
   @override
@@ -1187,7 +1491,17 @@ class StarMapPainter extends CustomPainter {
     return oldDelegate.projection != projection ||
         oldDelegate.style != style ||
         oldDelegate.selectedStarId != selectedStarId ||
+        oldDelegate.selectedTargetPosition != selectedTargetPosition ||
+        oldDelegate.selectedTargetLabel != selectedTargetLabel ||
+        oldDelegate.reticlePulse != reticlePulse ||
+        oldDelegate.paintBackground != paintBackground ||
+        oldDelegate.planetImages != planetImages ||
+        oldDelegate.planetImagesById != planetImagesById ||
+        oldDelegate.starSprites != starSprites ||
+        oldDelegate.constellationImages != constellationImages ||
         oldDelegate.starPositions != starPositions ||
+        oldDelegate.starHoppingStars != starHoppingStars ||
+        oldDelegate.starHoppingPositions != starHoppingPositions ||
         oldDelegate.planets != planets ||
         oldDelegate.planetPositions != planetPositions ||
         oldDelegate.constellationPositions != constellationPositions ||

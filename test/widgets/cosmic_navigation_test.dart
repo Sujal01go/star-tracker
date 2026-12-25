@@ -25,11 +25,12 @@ void main() {
         ),
       );
 
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
 
-      // Verify Tab 0 (Solar System) is active
-      expect(find.text('Solar System'), findsWidgets);
-      expect(find.text('Planet of the day'), findsOneWidget);
+      // Verify Tab 0 (Tonight) is active
+      expect(find.text('Tonight'), findsWidgets);
+      expect(find.text('Session planner'), findsOneWidget);
 
       // Sky Map interactions pause sensor tracking; opening the instruments
       // should resume it so both readouts continue updating together.
@@ -42,23 +43,25 @@ void main() {
       final searchTab = find.text('Search');
       expect(searchTab, findsOneWidget);
       await tester.tap(searchTab);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
 
       expect(find.text('Explore the sky'), findsOneWidget);
       expect(find.text('Good targets right now'), findsOneWidget);
 
-      // Switch to Tab 3: Telescope setup
-      final telescopeTab = find.text('Telescope');
-      expect(telescopeTab, findsOneWidget);
-      await tester.tap(telescopeTab);
-      await tester.pumpAndSettle();
+      // Switch to Tab 3: Setup (Telescope instruments)
+      final setupTab = find.text('Setup');
+      expect(setupTab, findsOneWidget);
+      await tester.tap(setupTab);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
 
       expect(find.text('Align your mount'), findsOneWidget);
       expect(find.text('Compass'), findsOneWidget);
-      expect(find.text('Level'), findsOneWidget);
+      expect(find.text('Level'), findsWidgets);
       expect(find.text('Before you observe'), findsOneWidget);
       expect(orientationService.isTrackingActive, isTrue);
-      expect(find.text('LIVE'), findsOneWidget);
+      expect(find.text('Tracking'), findsOneWidget);
       expect(find.text('0°'), findsOneWidget);
       expect(find.text('N'), findsOneWidget);
 
@@ -80,7 +83,8 @@ void main() {
         orientationService: orientationService,
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
 
     expect(orientationService.isTrackingActive, isTrue);
     expect(find.byIcon(Icons.location_on_outlined), findsOneWidget);

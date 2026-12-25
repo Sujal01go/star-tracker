@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app/theme.dart';
 
-/// Four primary observing spaces shown in a compact, connected navigation rail.
+/// Four primary observing spaces shown in a sleek Alpine Slate floating dock
+/// with a fluid sliding active capsule.
 class CosmicNavItem {
   final IconData icon;
   final IconData activeIcon;
@@ -29,29 +31,67 @@ class CosmicPrimaryNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final count = items.length;
+    final alignX = count <= 1 ? 0.0 : -1.0 + (2.0 * currentIndex / (count - 1));
+
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
         child: Container(
-          height: 64,
+          height: 60,
           padding: const EdgeInsets.all(5),
           decoration: BoxDecoration(
-            color: AstroTrackColors.surface,
-            borderRadius: BorderRadius.circular(32),
-            border: Border.all(color: AstroTrackColors.line, width: 1),
+            color: AstroTrackColors.surface.withValues(alpha: 0.94),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: AstroTrackColors.hairline, width: 0.8),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x77000000),
+                blurRadius: 20,
+                offset: Offset(0, 8),
+              ),
+            ],
           ),
-          child: Row(
+          child: Stack(
             children: [
-              for (var index = 0; index < items.length; index++)
-                Expanded(
-                  flex: currentIndex == index ? 3 : 2,
-                  child: _Destination(
-                    item: items[index],
-                    selected: currentIndex == index,
-                    onTap: () => onTap(index),
+              // Sliding active capsule behind the active destination
+              AnimatedAlign(
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment(alignX, 0),
+                child: FractionallySizedBox(
+                  widthFactor: 1.0 / count,
+                  heightFactor: 1.0,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: AstroTrackColors.surfaceRaised,
+                      borderRadius: BorderRadius.circular(17),
+                      border: Border.all(
+                        color: AstroTrackColors.accent.withValues(alpha: 0.2),
+                        width: 0.75,
+                      ),
+                    ),
                   ),
                 ),
+              ),
+              Row(
+                children: [
+                  for (var index = 0; index < count; index++)
+                    Expanded(
+                      child: _Destination(
+                        item: items[index],
+                        selected: currentIndex == index,
+                        onTap: () {
+                          if (index != currentIndex) {
+                            HapticFeedback.selectionClick();
+                          }
+                          onTap(index);
+                        },
+                      ),
+                    ),
+                ],
+              ),
             ],
           ),
         ),
@@ -73,57 +113,49 @@ class _Destination extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected
-        ? AstroTrackColors.background
+    final iconColor = selected
+        ? AstroTrackColors.textPrimary
         : AstroTrackColors.textMuted;
 
     return Semantics(
       button: true,
       selected: selected,
       label: item.label,
-      child: Tooltip(
-        message: item.label,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(28),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              height: 52,
-              padding: EdgeInsets.symmetric(horizontal: selected ? 12 : 0),
-              decoration: BoxDecoration(
-                color: selected ? AstroTrackColors.action : Colors.transparent,
-                borderRadius: BorderRadius.circular(28),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(17),
+          splashColor: AstroTrackColors.accentSoft,
+          highlightColor: Colors.transparent,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AnimatedScale(
+                scale: selected ? 1.08 : 1.0,
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                child: Icon(
+                  selected ? item.activeIcon : item.icon,
+                  size: 20,
+                  color: iconColor,
+                ),
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.max,
-                children: [
-                  Icon(
-                    selected ? item.activeIcon : item.icon,
-                    size: 21,
-                    color: color,
-                  ),
-                  if (selected) ...[
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        item.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: color,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
+              const SizedBox(height: 3),
+              Text(
+                item.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected
+                      ? AstroTrackColors.textPrimary
+                      : AstroTrackColors.textMuted,
+                  fontSize: 10.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  letterSpacing: 0.1,
+                ),
               ),
-            ),
+            ],
           ),
         ),
       ),

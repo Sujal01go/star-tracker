@@ -3,13 +3,17 @@ import 'package:flutter/foundation.dart' show compute;
 
 import '../app/theme.dart';
 import '../astronomy/astronomy_engine.dart';
+import '../astronomy/planet_visibility.dart';
 import '../data/star_catalogue_repository.dart';
 import '../models/observation_time.dart';
 import '../models/observer_location.dart';
 import '../models/planet.dart';
 import '../models/sky_position.dart';
 import '../models/star.dart';
+import '../widgets/celestial_icons.dart';
+import '../widgets/observatory_motion.dart';
 import '../widgets/planet_thumbnail.dart';
+import '../widgets/planet_visibility_timeline.dart';
 
 /// Observing dashboard for live sky movement, upcoming targets, and planning.
 class SolarSystemHomeScreen extends StatefulWidget {
@@ -45,6 +49,7 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
   static const _sessionDurations = [30, 60, 90];
 
   int _sessionMinutes = 60;
+  bool _showMoreDetails = false;
   final List<String> _plannedTargetIds = [];
   List<Star>? _catalogueTargets;
   String? _forecastCacheKey;
@@ -53,6 +58,11 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
   bool _forecastLoading = false;
   DateTime? _forecastStart;
   List<_TargetForecast> _forecastCache = const [];
+  String? _visibilityCacheKey;
+  String? _requestedVisibilityKey;
+  PlanetVisibilitySchedule? _visibilitySchedule;
+  bool _visibilityLoading = false;
+  String? _visibilityError;
 
   @override
   void initState() {
@@ -91,6 +101,11 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     _forecastLoading = false;
     _forecastStart = null;
     _forecastCache = const [];
+    _visibilityCacheKey = null;
+    _requestedVisibilityKey = null;
+    _visibilitySchedule = null;
+    _visibilityLoading = false;
+    _visibilityError = null;
   }
 
   List<_ObservingTarget> _targets() {
@@ -224,6 +239,122 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     });
   }
 
+  void _scheduleVisibilityTimings() {
+    final engine = widget.astronomyEngine;
+    final now = engine.time.utcDateTime;
+    final location = engine.location;
+    final timeBucket = now.minute ~/ 5;
+    final key = [
+      now.year,
+      now.month,
+      now.day,
+      now.hour,
+      timeBucket,
+      location.latitude.toStringAsFixed(3),
+      location.longitude.toStringAsFixed(3),
+      location.altitudeMeters.toStringAsFixed(0),
+      engine.applyRefraction ? 1 : 0,
+    ].join('|');
+
+    if (_visibilityCacheKey == key || _requestedVisibilityKey == key) return;
+    _requestedVisibilityKey = key;
+
+    final args = <String, Object?>{
+      'startMs': now.millisecondsSinceEpoch,
+      'latitude': location.latitude,
+      'longitude': location.longitude,
+      'altitudeMeters': location.altitudeMeters,
+      'locationName': location.name,
+      'durationMinutes': 24 * 60,
+      'sampleMinutes': 10,
+      'applyRefraction': engine.applyRefraction,
+    };
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!widget.isActive || _requestedVisibilityKey != key) {
+        if (_requestedVisibilityKey == key) _requestedVisibilityKey = null;
+        return;
+      }
+      setState(() {
+        _visibilityLoading = true;
+        _visibilityError = null;
+      });
+      compute<Map<String, Object?>, Map<String, Object?>>(
+            PlanetVisibilityCalculator.computeSerialized,
+            args,
+            debugLabel: 'planet visibility timings',
+          )
+          .then((serialized) {
+            if (!mounted || _requestedVisibilityKey != key) return;
+            final schedule = PlanetVisibilitySchedule.fromJson(serialized);
+            setState(() {
+              _visibilitySchedule = schedule;
+              _visibilityCacheKey = key;
+              _visibilityLoading = false;
+              _visibilityError = null;
+            });
+          })
+          .catchError((Object error) {
+            if (!mounted || _requestedVisibilityKey != key) return;
+            setState(() {
+              _visibilityLoading = false;
+              _visibilityError = 'Could not calculate planet timings.';
+            });
+          });
+    });
+  }
+
+  Widget _buildPlanetTimingsSection() {
+    final schedule = _visibilitySchedule;
+    if (schedule != null) {
+      return PlanetVisibilityTimeline(
+        schedule: schedule,
+        onSelectPlanet: (planetId) {
+          final planet = widget.astronomyEngine.getPlanetById(planetId);
+          if (planet != null) widget.onTrackPlanet(planet);
+        },
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Planet timings',
+          style: TextStyle(
+            color: AstroTrackColors.textPrimary,
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+          decoration: BoxDecoration(
+            color: AstroTrackColors.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: AstroTrackColors.hairline,
+              width: 0.75,
+            ),
+          ),
+          child: Text(
+            _visibilityError ??
+                (_visibilityLoading
+                    ? 'Calculating 24-hour planet timings…'
+                    : 'Preparing 24-hour planet timings…'),
+            style: const TextStyle(
+              color: AstroTrackColors.textMuted,
+              fontSize: 12,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!widget.isActive) {
@@ -237,11 +368,11 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     final positions = _currentPositions(targets);
     final key = _forecastKey(targets);
     _scheduleForecasts(targets, key);
+    _scheduleVisibilityTimings();
     final forecastReady = _forecastCacheKey == key;
     final forecasts = forecastReady
         ? _forecastCache
         : const <_TargetForecast>[];
-    final now = widget.astronomyEngine.time.localDateTime;
     final visibleCount = targets
         .where((target) => (positions[target.id]?.altitude ?? -90) >= 0)
         .length;
@@ -256,41 +387,64 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _buildHeader(),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.place_outlined,
-                    size: 16,
-                    color: AstroTrackColors.accent,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '${widget.astronomyEngine.location.name}  ·  ${_dateLabel(now)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AstroTrackColors.textSecondary,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    '$visibleCount above horizon',
-                    style: const TextStyle(
-                      color: AstroTrackColors.textMuted,
-                      fontSize: 11,
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 4),
+              Text(
+                '${widget.astronomyEngine.location.name}  ·  $visibleCount objects up now',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AstroTrackColors.textMuted,
+                  fontSize: 12.5,
+                  fontFeatures: AstroTrackType.tabular,
+                ),
               ),
-              const SizedBox(height: 26),
-              _buildMovementSection(forecasts, positions, forecastReady),
-              const SizedBox(height: 28),
-              _buildComingUpSection(forecasts, positions, forecastReady),
-              const SizedBox(height: 28),
-              _buildPlannerSection(forecasts, positions, forecastReady),
+              const SizedBox(height: 16),
+              ObservatoryReveal(
+                delay: const Duration(milliseconds: 20),
+                child: _buildTwinStatusStrip(),
+              ),
+              const SizedBox(height: 22),
+              ObservatoryReveal(
+                delay: const Duration(milliseconds: 60),
+                child: _buildPlanetTimingsSection(),
+              ),
+              const SizedBox(height: 22),
+              ObservatoryReveal(
+                delay: const Duration(milliseconds: 100),
+                child: _buildPlannerSection(
+                  forecasts,
+                  positions,
+                  forecastReady,
+                ),
+              ),
+              const SizedBox(height: 18),
+              _buildMoreDetailsToggle(),
+              AnimatedCrossFade(
+                duration: const Duration(milliseconds: 220),
+                crossFadeState: _showMoreDetails
+                    ? CrossFadeState.showSecond
+                    : CrossFadeState.showFirst,
+                firstChild: const SizedBox.shrink(),
+                secondChild: Padding(
+                  padding: const EdgeInsets.only(top: 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildMovementSection(
+                        forecasts,
+                        positions,
+                        forecastReady,
+                      ),
+                      const SizedBox(height: 22),
+                      _buildComingUpSection(
+                        forecasts,
+                        positions,
+                        forecastReady,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -298,33 +452,252 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildMoreDetailsToggle() {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => setState(() => _showMoreDetails = !_showMoreDetails),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: AstroTrackColors.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AstroTrackColors.hairline, width: 0.75),
+        ),
+        child: Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'More sky details',
+                style: TextStyle(
+                  color: AstroTrackColors.textPrimary,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            Text(
+              _showMoreDetails ? 'Hide' : 'Movement & rising',
+              style: const TextStyle(
+                color: AstroTrackColors.textMuted,
+                fontSize: 11.5,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              _showMoreDetails
+                  ? Icons.keyboard_arrow_up
+                  : Icons.keyboard_arrow_down,
+              color: AstroTrackColors.textMuted,
+              size: 18,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTwinStatusStrip() {
+    final engine = widget.astronomyEngine;
+    final sunAlt = engine.planetPositions['SUN']?.altitude ?? -90.0;
+    final moon = engine.getPlanetById('MOON');
+    final moonPct = moon != null
+        ? (moon.illuminatedFraction * 100.0).round()
+        : 0;
+    final moonPhase = moon?.phaseName.toUpperCase() ?? 'MOON';
+
+    final isDark = sunAlt <= -6.0;
+    final sunLabel = isDark
+        ? 'DARK SKY'
+        : (sunAlt <= 0.0 ? 'TWILIGHT' : 'DAYLIGHT');
+    // Normalized Sun altitude (-18° to +18°) mapped across the bar.
+    final barProgress = ((sunAlt + 18.0) / 36.0).clamp(0.0, 1.0);
+
     return Row(
       children: [
-        IconButton(
-          tooltip: 'Open menu',
-          onPressed: widget.onOpenDrawer,
-          icon: const Icon(Icons.menu, size: 24),
-        ),
-        const SizedBox(width: 4),
-        const Expanded(
-          child: Text(
-            'Tonight',
-            style: TextStyle(
-              color: AstroTrackColors.textPrimary,
-              fontSize: 25,
-              fontWeight: FontWeight.w600,
-              letterSpacing: -0.3,
+        // Left card: Dusk -> Dawn linear twilight gauge
+        Expanded(
+          child: Container(
+            height: 82,
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: AstroTrackColors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AstroTrackColors.hairline,
+                width: 0.75,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(sunLabel, style: AstroTrackType.eyebrow),
+                    Text(
+                      '${sunAlt >= 0 ? '+' : ''}${sunAlt.round()}°',
+                      style: TextStyle(
+                        color: isDark
+                            ? AstroTrackColors.accent
+                            : AstroTrackColors.amber,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: AstroTrackType.tabular,
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(
+                  height: 10,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final w = constraints.maxWidth;
+                      return Stack(
+                        alignment: Alignment.centerLeft,
+                        children: [
+                          Container(
+                            height: 4,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(2),
+                              gradient: const LinearGradient(
+                                colors: [
+                                  Color(0xFF1A2230),
+                                  Color(0xFF477294),
+                                  Color(0xFF8AC6E0),
+                                  Color(0xFF1A2230),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            left: (barProgress * (w - 3)).clamp(0.0, w - 3),
+                            child: Container(
+                              width: 3,
+                              height: 10,
+                              decoration: BoxDecoration(
+                                color: AstroTrackColors.amber,
+                                borderRadius: BorderRadius.circular(1.5),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'DUSK',
+                      style: TextStyle(
+                        color: AstroTrackColors.textMuted,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    Text(
+                      'DAWN',
+                      style: TextStyle(
+                        color: AstroTrackColors.textMuted,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         ),
-        IconButton(
-          tooltip: 'Telescope setup',
-          onPressed: widget.onOpenTelescope,
-          icon: const Icon(
-            Icons.tune,
-            color: AstroTrackColors.accent,
-            size: 22,
+        const SizedBox(width: 10),
+        // Right card: Moon illumination hero numeral
+        Expanded(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: moon == null ? null : () => widget.onTrackPlanet(moon),
+            child: Container(
+              height: 82,
+              padding: const EdgeInsets.all(13),
+              decoration: BoxDecoration(
+                color: AstroTrackColors.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AstroTrackColors.hairline,
+                  width: 0.75,
+                ),
+              ),
+              child: Row(
+                children: [
+                  const PlanetThumbnail(planetType: PlanetType.moon, size: 34),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '$moonPct%',
+                          style: const TextStyle(
+                            color: AstroTrackColors.textPrimary,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.6,
+                            height: 1.0,
+                            fontFeatures: AstroTrackType.tabular,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          moonPhase,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AstroTrackColors.textMuted,
+                            fontSize: 9.0,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHeader() {
+    return Row(
+      children: [
+        const Expanded(
+          child: Text('Tonight', style: AstroTrackType.display),
+        ),
+        Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: AstroTrackColors.surface,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: AstroTrackColors.hairline, width: 0.75),
+          ),
+          child: IconButton(
+            tooltip: 'Settings',
+            padding: EdgeInsets.zero,
+            onPressed: widget.onOpenDrawer,
+            icon: const Icon(
+              Icons.settings_outlined,
+              color: AstroTrackColors.textPrimary,
+              size: 19,
+            ),
           ),
         ),
       ],
@@ -362,32 +735,67 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
             onAction: widget.onOpenSkyMap,
           )
         else
-          ...moving.take(4).map((item) {
-            final trend = item.change > 0.6
-                ? 'Climbing'
-                : item.change < -0.6
-                ? 'Setting'
-                : 'Near its highest point';
-            final signedChange = item.change >= 0 ? '+' : '−';
-            return _targetRow(
-              item.forecast.target,
-              onTap: () => _openTarget(item.forecast.target),
-              detail:
-                  '${item.current.altitude.toStringAsFixed(0)}° now  →  ${item.laterAltitude.toStringAsFixed(0)}° in 30 min',
-              trailing: Semantics(
-                label:
-                    '$trend ${item.change.abs().toStringAsFixed(0)} degrees in 30 minutes',
-                child: Text(
-                  '$signedChange${item.change.abs().toStringAsFixed(0)}°',
-                  style: const TextStyle(
-                    color: AstroTrackColors.accent,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+            decoration: BoxDecoration(
+              color: AstroTrackColors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AstroTrackColors.hairline,
+                width: 0.75,
               ),
-            );
-          }),
+            ),
+            child: Column(
+              children: [
+                for (var i = 0; i < moving.take(4).length; i++) ...[
+                  if (i > 0)
+                    const Divider(
+                      height: 1,
+                      thickness: 0.6,
+                      color: AstroTrackColors.hairline,
+                    ),
+                  () {
+                    final item = moving[i];
+                    final trend = item.change > 0.6
+                        ? 'Climbing'
+                        : item.change < -0.6
+                        ? 'Setting'
+                        : 'Near peak';
+                    final arrow = item.change > 0.6
+                        ? '↗ '
+                        : item.change < -0.6
+                        ? '↘ '
+                        : '';
+                    final signedChange = item.change >= 0 ? '+' : '−';
+                    final color = item.change > 0.6
+                        ? AstroTrackColors.accent
+                        : item.change < -0.6
+                        ? AstroTrackColors.warm
+                        : AstroTrackColors.textMuted;
+                    return _targetRow(
+                      item.forecast.target,
+                      onTap: () => _openTarget(item.forecast.target),
+                      detail:
+                          '${item.current.altitude.toStringAsFixed(0)}° now  →  ${item.laterAltitude.toStringAsFixed(0)}° in 30 min',
+                      trailing: Semantics(
+                        label:
+                            '$trend ${item.change.abs().toStringAsFixed(0)} degrees in 30 minutes',
+                        child: Text(
+                          '$arrow$signedChange${item.change.abs().toStringAsFixed(0)}°',
+                          style: TextStyle(
+                            color: color,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    );
+                  }(),
+                ],
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -437,24 +845,46 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
             onAction: widget.onOpenSkyMap,
           )
         else ...[
-          ...upcoming.take(4).map((item) {
-            return _targetRow(
-              item.target,
-              onTap: () => _openTarget(item.target),
-              detail: 'Reaches 20° around ${_timeLabel(item.at)}',
-              trailing: Text(
-                '${item.altitude.toStringAsFixed(0)}°',
-                style: const TextStyle(
-                  color: AstroTrackColors.textSecondary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+            decoration: BoxDecoration(
+              color: AstroTrackColors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AstroTrackColors.hairline,
+                width: 0.75,
               ),
-            );
-          }),
-          const SizedBox(height: 4),
+            ),
+            child: Column(
+              children: [
+                for (var i = 0; i < upcoming.take(4).length; i++) ...[
+                  if (i > 0)
+                    const Divider(
+                      height: 1,
+                      thickness: 0.6,
+                      color: AstroTrackColors.hairline,
+                    ),
+                  _targetRow(
+                    upcoming[i].target,
+                    onTap: () => _openTarget(upcoming[i].target),
+                    detail: 'Reaches 20° around ${_timeLabel(upcoming[i].at)}',
+                    trailing: Text(
+                      '${upcoming[i].altitude.toStringAsFixed(0)}°',
+                      style: const TextStyle(
+                        color: AstroTrackColors.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
           const Text(
-            'Times are estimates based on the current catalogue positions.',
+            'Estimated from current catalogue positions.',
             style: TextStyle(
               color: AstroTrackColors.textMuted,
               fontSize: 11,
@@ -513,36 +943,53 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
       children: [
         _sectionHeading(
           'Session planner',
-          'Choose a duration and build a target list for now.',
+          'Pick a few easy targets for tonight.',
         ),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: _sessionDurations.map((minutes) {
-            final selected = minutes == _sessionMinutes;
-            return ChoiceChip(
-              label: Text('$minutes min'),
-              selected: selected,
-              showCheckmark: false,
-              onSelected: (_) => setState(() => _sessionMinutes = minutes),
-              backgroundColor: AstroTrackColors.surface,
-              selectedColor: AstroTrackColors.accentSoft,
-              side: BorderSide(
-                color: selected
-                    ? AstroTrackColors.accent
-                    : AstroTrackColors.line,
-              ),
-              labelStyle: TextStyle(
-                color: selected
-                    ? AstroTrackColors.textPrimary
-                    : AstroTrackColors.textSecondary,
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              ),
-              shape: const StadiumBorder(),
-            );
-          }).toList(),
+        const SizedBox(height: 12),
+        Container(
+          height: 38,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: AstroTrackColors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AstroTrackColors.hairline, width: 0.75),
+          ),
+          child: Row(
+            children: _sessionDurations.map((minutes) {
+              final selected = minutes == _sessionMinutes;
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _sessionMinutes = minutes),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? AstroTrackColors.action
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(7.5),
+                    ),
+                    child: Center(
+                      child: Text(
+                        '$minutes min',
+                        style: TextStyle(
+                          color: selected
+                              ? AstroTrackColors.background
+                              : AstroTrackColors.textMuted,
+                          fontSize: 12,
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          fontFeatures: AstroTrackType.tabular,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
         ),
         const SizedBox(height: 12),
         Row(
@@ -573,38 +1020,64 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
             onAction: widget.onOpenSkyMap,
           )
         else
-          ...plans.take(6).map((candidate) {
-            final isPlanned = _plannedTargetIds.contains(candidate.target.id);
-            final staysHigh = candidate.lowestAltitude >= _usefulAltitude;
-            final detail = staysHigh
-                ? 'Above 20° for the full session · low point ${candidate.lowestAltitude.toStringAsFixed(0)}°'
-                : candidate.highestAltitude >= _usefulAltitude
-                ? 'Below 20° for part of the session · high point ${candidate.highestAltitude.toStringAsFixed(0)}°'
-                : 'Below 20° during this session';
-            return _targetRow(
-              candidate.target,
-              onTap: () => _togglePlannedTarget(candidate.target),
-              detail: detail,
-              trailing: Checkbox(
-                value: isPlanned,
-                onChanged: (_) => _togglePlannedTarget(candidate.target),
-                activeColor: AstroTrackColors.action,
-                checkColor: AstroTrackColors.background,
-                side: const BorderSide(color: AstroTrackColors.line),
-                visualDensity: VisualDensity.compact,
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+            decoration: BoxDecoration(
+              color: AstroTrackColors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AstroTrackColors.hairline,
+                width: 0.75,
               ),
-            );
-          }),
+            ),
+            child: Column(
+              children: [
+                for (var i = 0; i < plans.take(4).length; i++) ...[
+                  if (i > 0)
+                    const Divider(
+                      height: 1,
+                      thickness: 0.6,
+                      color: AstroTrackColors.hairline,
+                    ),
+                  () {
+                    final candidate = plans[i];
+                    final isPlanned =
+                        _plannedTargetIds.contains(candidate.target.id);
+                    final staysHigh =
+                        candidate.lowestAltitude >= _usefulAltitude;
+                    final detail = staysHigh
+                        ? 'Good viewing all session'
+                        : candidate.highestAltitude >= _usefulAltitude
+                        ? 'Good for part of your session'
+                        : 'Low in the sky right now';
+                    return _targetRow(
+                      candidate.target,
+                      onTap: () => _togglePlannedTarget(candidate.target),
+                      detail: detail,
+                      trailing: Checkbox(
+                        value: isPlanned,
+                        onChanged: (_) =>
+                            _togglePlannedTarget(candidate.target),
+                        activeColor: AstroTrackColors.action,
+                        checkColor: AstroTrackColors.background,
+                        side: const BorderSide(color: AstroTrackColors.line),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    );
+                  }(),
+                ],
+              ],
+            ),
+          ),
         const SizedBox(height: 14),
         SizedBox(
           width: double.infinity,
-          child: FilledButton.icon(
+          child: FilledButton(
             onPressed: firstChosen == null
                 ? widget.onOpenSkyMap
                 : () => _openTarget(firstChosen),
-            icon: const Icon(Icons.radar, size: 19),
-            label: Text(
-              firstChosen == null ? 'Open sky map' : 'Start observing',
+            child: Text(
+              firstChosen == null ? 'Open sky map' : 'Begin Observing',
             ),
           ),
         ),
@@ -690,18 +1163,12 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
 
   Widget _targetMarker(_ObservingTarget target) {
     if (target.planet case final planet?) {
-      return PlanetThumbnail(planetName: planet.name, size: 34);
+      return PlanetIcon(planet: planet, size: 34);
     }
-    final color = target.star!.color;
-    return Container(
-      width: 34,
-      height: 34,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        shape: BoxShape.circle,
-      ),
-      child: Icon(Icons.star_rounded, color: color, size: 19),
+    return StarGlyphIcon(
+      color: target.star!.color,
+      apparentMagnitude: target.star!.apparentMagnitude,
+      size: 34,
     );
   }
 
@@ -773,33 +1240,6 @@ class _SolarSystemHomeScreenState extends State<SolarSystemHomeScreen> {
         widget.onOpenSkyMap();
       }
     }
-  }
-
-  String _dateLabel(DateTime date) {
-    const weekdays = [
-      'Monday',
-      'Tuesday',
-      'Wednesday',
-      'Thursday',
-      'Friday',
-      'Saturday',
-      'Sunday',
-    ];
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    return '${weekdays[date.weekday - 1]}, ${date.day} ${months[date.month - 1]}';
   }
 
   String _timeLabel(DateTime time) =>

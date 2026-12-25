@@ -5,6 +5,7 @@ import 'astronomy/astronomy_engine.dart';
 import 'data/constellation_repository.dart';
 import 'data/star_catalogue_repository.dart';
 import 'sensors/device_orientation_service.dart';
+import 'sensors/magnetic_declination.dart';
 import 'services/preferences_service.dart';
 
 void main() async {
@@ -44,6 +45,14 @@ void main() async {
   // Initialize astronomy engine and sensor service
   final astronomyEngine = AstronomyEngine(location: savedLocation);
   final orientationService = DeviceOrientationService();
+  final activeLoc = astronomyEngine.location;
+  orientationService.setMagneticDeclination(
+    MagneticDeclination.estimate(
+      latitudeDeg: activeLoc.latitude,
+      longitudeDeg: activeLoc.longitude,
+      altitudeMeters: activeLoc.altitudeMeters,
+    ),
+  );
 
   // Load saved calibration offset and sensor preferences
   if (preferencesService != null) {

@@ -175,10 +175,15 @@ class CoordinateTransform {
     return (rightAscension: raDeg, declination: decDeg);
   }
 
-  /// Bennett's (1982) formula for atmospheric refraction.
+  /// Bennett's (1982) formula for atmospheric refraction with optional
+  /// pressure and temperature scaling (defaults to sea-level standard).
   /// Adds refraction angle to geometric altitude to yield apparent altitude.
   /// Only applies when altitude >= -1.0° to prevent divergence.
-  static double addAtmosphericRefraction(double geometricAltDeg) {
+  static double addAtmosphericRefraction(
+    double geometricAltDeg, {
+    double pressureMbar = 1010.0,
+    double temperatureC = 10.0,
+  }) {
     if (geometricAltDeg < -1.0) {
       return geometricAltDeg;
     }
@@ -190,7 +195,9 @@ class CoordinateTransform {
     if (tanArg.abs() < 1e-6) return geometricAltDeg;
 
     final double rArcminutes = 1.0 / tanArg;
-    final double rDegrees = rArcminutes / 60.0;
+    final double ptScale =
+        (pressureMbar / 1010.0) * (283.0 / (273.0 + temperatureC));
+    final double rDegrees = (rArcminutes * ptScale) / 60.0;
     return geometricAltDeg + rDegrees;
   }
 
@@ -219,6 +226,71 @@ class CoordinateTransform {
     return (rightAscension: newRa, declination: newDec);
   }
 
+  /// Precomputes the IAU 1976 3×3 equatorial precession matrix from J2000.0
+  /// to [tCenturies] (Lieske et al. 1977) for fast batch star transforms.
+  static ({
+    double m00,
+    double m01,
+    double m02,
+    double m10,
+    double m11,
+    double m12,
+    double m20,
+    double m21,
+    double m22,
+  })
+  precessionMatrixJ2000(double tCenturies) {
+    if (tCenturies.abs() < 1e-7) {
+      return (
+        m00: 1.0,
+        m01: 0.0,
+        m02: 0.0,
+        m10: 0.0,
+        m11: 1.0,
+        m12: 0.0,
+        m20: 0.0,
+        m21: 0.0,
+        m22: 1.0,
+      );
+    }
+    final t = tCenturies;
+    final t2 = t * t;
+    final t3 = t2 * t;
+
+    final zetaRad = SphericalGeometry.toRadians(
+      (2306.2181 * t + 0.30188 * t2 + 0.017998 * t3) / 3600.0,
+    );
+    final zRad = SphericalGeometry.toRadians(
+      (2306.2181 * t + 1.09468 * t2 + 0.018203 * t3) / 3600.0,
+    );
+    final thetaRad = SphericalGeometry.toRadians(
+      (2004.3109 * t - 0.42665 * t2 - 0.041833 * t3) / 3600.0,
+    );
+
+    final cz = math.cos(zRad);
+    final sz = math.sin(zRad);
+    final ct = math.cos(thetaRad);
+    final st = math.sin(thetaRad);
+    final cZ = math.cos(zetaRad);
+    final sZ = math.sin(zetaRad);
+
+    // Matches the sequential rotation applied in applyPrecessionJ2000:
+    // v1 = [cZ x0 - sZ y0, sZ x0 + cZ y0, z0]
+    // v2 = [ct x1 - st z1, y1, st x1 + ct z1]
+    // v3 = [cz x2 - sz y2, sz x2 + cz y2, z2]
+    return (
+      m00: cz * ct * cZ - sz * sZ,
+      m01: -cz * ct * sZ - sz * cZ,
+      m02: -cz * st,
+      m10: sz * ct * cZ + cz * sZ,
+      m11: -sz * ct * sZ + cz * cZ,
+      m12: -sz * st,
+      m20: st * cZ,
+      m21: -st * sZ,
+      m22: ct,
+    );
+  }
+
   /// Applies general precession from J2000.0 to the target Julian century [tCenturies]
   /// using the IAU 1976 precession matrix formulation (Lieske et al. 1977).
   static ({double rightAscension, double declination}) applyPrecessionJ2000({
@@ -229,21 +301,7 @@ class CoordinateTransform {
     if (tCenturies.abs() < 1e-7) {
       return (rightAscension: raDeg, declination: decDeg);
     }
-
-    final t = tCenturies;
-    final t2 = t * t;
-    final t3 = t2 * t;
-
-    // Precession angles in arcseconds
-    final zetaArcsec = 2306.2181 * t + 0.30188 * t2 + 0.017998 * t3;
-    final zArcsec = 2306.2181 * t + 1.09468 * t2 + 0.018203 * t3;
-    final thetaArcsec = 2004.3109 * t - 0.42665 * t2 - 0.041833 * t3;
-
-    final zetaRad = SphericalGeometry.toRadians(zetaArcsec / 3600.0);
-    final zRad = SphericalGeometry.toRadians(zArcsec / 3600.0);
-    final thetaRad = SphericalGeometry.toRadians(thetaArcsec / 3600.0);
-
-    // Cartesian vector in J2000.0 equatorial coordinates
+    final m = precessionMatrixJ2000(tCenturies);
     final raRad = SphericalGeometry.toRadians(raDeg);
     final decRad = SphericalGeometry.toRadians(decDeg);
     final cosDec = math.cos(decRad);
@@ -252,29 +310,10 @@ class CoordinateTransform {
     final y0 = cosDec * math.sin(raRad);
     final z0 = math.sin(decRad);
 
-    // Apply rotation matrix: Rz(-z) * Ry(theta) * Rz(-zeta)
-    // 1) Rz(-zeta)
-    final cosZeta = math.cos(zetaRad);
-    final sinZeta = math.sin(zetaRad);
-    final x1 = cosZeta * x0 - sinZeta * y0;
-    final y1 = sinZeta * x0 + cosZeta * y0;
-    final z1 = z0;
+    final x3 = m.m00 * x0 + m.m01 * y0 + m.m02 * z0;
+    final y3 = m.m10 * x0 + m.m11 * y0 + m.m12 * z0;
+    final z3 = m.m20 * x0 + m.m21 * y0 + m.m22 * z0;
 
-    // 2) Ry(theta)
-    final cosTheta = math.cos(thetaRad);
-    final sinTheta = math.sin(thetaRad);
-    final x2 = cosTheta * x1 - sinTheta * z1;
-    final y2 = y1;
-    final z2 = sinTheta * x1 + cosTheta * z1;
-
-    // 3) Rz(-z)
-    final cosZ = math.cos(zRad);
-    final sinZ = math.sin(zRad);
-    final x3 = cosZ * x2 - sinZ * y2;
-    final y3 = sinZ * x2 + cosZ * y2;
-    final z3 = z2;
-
-    // Convert back to spherical coordinates
     final newDec = SphericalGeometry.toDegrees(
       math.asin(SphericalGeometry.clamp(z3, -1.0, 1.0)),
     );

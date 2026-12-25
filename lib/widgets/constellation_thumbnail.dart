@@ -29,8 +29,8 @@ class ConstellationThumbnail extends StatelessWidget {
         borderRadius: r,
         color: AstroTrackColors.surfaceMuted,
         border: Border.all(
-          color: AstroTrackColors.accent.withValues(alpha: 0.35),
-          width: 1.2,
+          color: AstroTrackColors.hairline,
+          width: 0.75,
         ),
       ),
       child: ClipRRect(

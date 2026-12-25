@@ -43,9 +43,12 @@ be planned before switching to the live sky map.
 
 ## Brand Commitments
 
-AstroTrack is a calm, space-themed observing tool. Keep its interface clean and
-user friendly, use the established violet, rose, and saffron palette, and avoid
-unnecessary gradients and glowing buttons.
+AstroTrack uses a dark, immersive star-atlas presentation inspired by the
+provided Stellarium reference: near-black violet surfaces, mint constellation
+labels, rose sky paths and active controls, warm star accents, and a Milky Way
+map backdrop. Keep the catalogue, planner, details, settings, and instruments in
+the same visual system. Preserve the dedicated red night-vision mode and keep
+astronomical labels legible above decorative light.
 
 ## Evidence on Hand
 

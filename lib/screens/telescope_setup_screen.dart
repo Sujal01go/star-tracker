@@ -1,10 +1,12 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app/theme.dart';
 import '../sensors/device_orientation_service.dart';
 import '../sensors/heading_calibration.dart';
+import '../widgets/observatory_motion.dart';
 
 /// Phone-based instruments and a short checklist for setting up a telescope.
 class TelescopeSetupScreen extends StatefulWidget {
@@ -22,6 +24,18 @@ class TelescopeSetupScreen extends StatefulWidget {
 }
 
 class _TelescopeSetupScreenState extends State<TelescopeSetupScreen> {
+  final Set<String> _completedSteps = {};
+
+  void _toggleStep(String number) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_completedSteps.contains(number)) {
+        _completedSteps.remove(number);
+      } else {
+        _completedSteps.add(number);
+      }
+    });
+  }
   @override
   void initState() {
     super.initState();
@@ -119,26 +133,32 @@ class _TelescopeSetupScreenState extends State<TelescopeSetupScreen> {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  const SizedBox(height: 15),
-                  const _SetupStep(
+                  const SizedBox(height: 12),
+                  _SetupStep(
                     number: '01',
                     icon: Icons.foundation_outlined,
                     title: 'Level the tripod',
                     detail: 'Set up on firm ground and level the mount base.',
+                    checked: _completedSteps.contains('01'),
+                    onTap: () => _toggleStep('01'),
                   ),
-                  const _SetupStep(
+                  _SetupStep(
                     number: '02',
                     icon: Icons.explore_outlined,
                     title: 'Point the mount north',
                     detail:
                         'Take a compass reading away from metal, then account for local magnetic declination.',
+                    checked: _completedSteps.contains('02'),
+                    onTap: () => _toggleStep('02'),
                   ),
-                  const _SetupStep(
+                  _SetupStep(
                     number: '03',
                     icon: Icons.center_focus_weak,
                     title: 'Align the finder',
                     detail:
                         'Center a distant object in the eyepiece and finder.',
+                    checked: _completedSteps.contains('03'),
+                    onTap: () => _toggleStep('03'),
                   ),
                   const SizedBox(height: 10),
                   Text(
@@ -187,21 +207,17 @@ class _SensorStatus extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            !hasSensors
-                ? Icons.sensors_off
-                : tracking
-                ? Icons.sensors
-                : Icons.pause_circle_outline,
+          LivePulseDot(
             color: color,
-            size: 14,
+            size: 5.5,
+            active: hasSensors && tracking,
           ),
           const SizedBox(width: 6),
           Text(
             label,
             style: TextStyle(
               color: color,
-              fontSize: 10,
+              fontSize: 10.5,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -220,11 +236,11 @@ class _InstrumentFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(13, 14, 13, 13),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
       decoration: BoxDecoration(
         color: AstroTrackColors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AstroTrackColors.line),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AstroTrackColors.hairline, width: 0.75),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -232,13 +248,14 @@ class _InstrumentFrame extends StatelessWidget {
           Text(
             title,
             style: const TextStyle(
-              color: AstroTrackColors.textPrimary,
-              fontSize: 16,
+              color: AstroTrackColors.textMuted,
+              fontSize: 11.5,
               fontWeight: FontWeight.w600,
+              letterSpacing: 0.4,
             ),
           ),
-          const SizedBox(height: 16),
-          child,
+          const SizedBox(height: 14),
+          Center(child: child),
         ],
       ),
     );
@@ -321,19 +338,25 @@ class _CompassPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final radius = math.min(size.width, size.height) / 2 - 5;
+    final radius = math.min(size.width, size.height) / 2 - 4;
     final ring = Paint()
-      ..color = AstroTrackColors.line
+      ..color = AstroTrackColors.hairline
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
+      ..strokeWidth = 0.9;
     canvas.drawCircle(center, radius, ring);
-    final tick = Paint()
-      ..color = AstroTrackColors.textMuted
-      ..strokeWidth = 1.2;
+    canvas.drawCircle(center, radius * 0.62, ring);
+
+    final minorTick = Paint()
+      ..color = AstroTrackColors.textMuted.withValues(alpha: 0.45)
+      ..strokeWidth = 0.9;
+    final majorTick = Paint()
+      ..color = AstroTrackColors.textPrimary.withValues(alpha: 0.85)
+      ..strokeWidth = 1.4;
     for (var i = 0; i < 36; i++) {
       final angle = (i * 10 - heading - 90) * math.pi / 180;
-      final major = i % 9 == 0;
-      final inner = radius - (major ? 9 : 4);
+      final isMajor = i % 9 == 0;
+      final isMid = i % 3 == 0;
+      final inner = radius - (isMajor ? 8.5 : (isMid ? 6.0 : 3.5));
       canvas.drawLine(
         Offset(
           center.dx + math.cos(angle) * inner,
@@ -343,18 +366,41 @@ class _CompassPainter extends CustomPainter {
           center.dx + math.cos(angle) * radius,
           center.dy + math.sin(angle) * radius,
         ),
-        tick,
+        isMajor ? majorTick : minorTick,
       );
     }
-    final north = Paint()
-      ..color = AstroTrackColors.accent
-      ..style = PaintingStyle.fill;
-    final path = Path()
-      ..moveTo(center.dx, center.dy - radius + 6)
-      ..lineTo(center.dx - 5, center.dy - 1)
-      ..lineTo(center.dx + 5, center.dy - 1)
+
+    // Rotating cardinal markers N / E / S / W
+    const labels = ['N', 'E', 'S', 'W'];
+    for (var i = 0; i < 4; i++) {
+      final angle = (i * 90 - heading - 90) * math.pi / 180;
+      final pos = Offset(
+        center.dx + math.cos(angle) * (radius - 17),
+        center.dy + math.sin(angle) * (radius - 17),
+      );
+      final tp = TextPainter(
+        text: TextSpan(
+          text: labels[i],
+          style: TextStyle(
+            color: i == 0
+                ? AstroTrackColors.accent
+                : AstroTrackColors.textMuted,
+            fontSize: i == 0 ? 10.0 : 8.5,
+            fontWeight: i == 0 ? FontWeight.w700 : FontWeight.w600,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, pos - Offset(tp.width / 2, tp.height / 2));
+    }
+
+    // Crisp fixed amber lubber marker at top of bezel
+    final lubber = Path()
+      ..moveTo(center.dx, center.dy - radius - 1)
+      ..lineTo(center.dx - 4.5, center.dy - radius - 6.5)
+      ..lineTo(center.dx + 4.5, center.dy - radius - 6.5)
       ..close();
-    canvas.drawPath(path, north);
+    canvas.drawPath(lubber, Paint()..color = AstroTrackColors.amber);
   }
 
   @override
@@ -442,11 +488,19 @@ class _BubbleLevelPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = math.min(size.width, size.height) / 2 - 5;
     final ring = Paint()
-      ..color = AstroTrackColors.line
+      ..color = AstroTrackColors.hairline
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
+      ..strokeWidth = 0.85;
     canvas.drawCircle(center, radius, ring);
-    canvas.drawCircle(center, radius * 0.58, ring);
+    canvas.drawCircle(center, radius * 0.56, ring);
+    canvas.drawCircle(
+      center,
+      radius * 0.22,
+      Paint()
+        ..color = AstroTrackColors.accent.withValues(alpha: 0.35)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9,
+    );
     canvas.drawLine(
       Offset(center.dx - radius, center.dy),
       Offset(center.dx + radius, center.dy),
@@ -461,10 +515,10 @@ class _BubbleLevelPainter extends CustomPainter {
     final dy = (pitch / 8).clamp(-1.0, 1.0) * radius * 0.68;
     canvas.drawCircle(
       center + Offset(dx, dy),
-      6,
-      Paint()..color = color.withValues(alpha: 0.18),
+      9,
+      Paint()..color = color.withValues(alpha: 0.16),
     );
-    canvas.drawCircle(center + Offset(dx, dy), 3.5, Paint()..color = color);
+    canvas.drawCircle(center + Offset(dx, dy), 5, Paint()..color = color);
   }
 
   @override
@@ -479,59 +533,101 @@ class _SetupStep extends StatelessWidget {
   final IconData icon;
   final String title;
   final String detail;
+  final bool checked;
+  final VoidCallback onTap;
 
   const _SetupStep({
     required this.number,
     required this.icon,
     required this.title,
     required this.detail,
+    required this.checked,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 13),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 32,
-            child: Text(
-              number,
-              style: const TextStyle(
-                color: AstroTrackColors.accent,
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
+      padding: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          decoration: BoxDecoration(
+            color: checked
+                ? AstroTrackColors.live.withValues(alpha: 0.08)
+                : AstroTrackColors.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: checked
+                  ? AstroTrackColors.live.withValues(alpha: 0.35)
+                  : AstroTrackColors.hairline,
+              width: 0.75,
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 28,
+                child: checked
+                    ? const Icon(
+                        Icons.check_circle,
+                        size: 16,
+                        color: AstroTrackColors.live,
+                      )
+                    : Text(
+                        number,
+                        style: const TextStyle(
+                          color: AstroTrackColors.amber,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: AstroTrackType.tabular,
+                        ),
+                      ),
               ),
-            ),
-          ),
-          Icon(icon, size: 18, color: AstroTrackColors.textSecondary),
-          const SizedBox(width: 11),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: AstroTrackColors.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
+              Icon(
+                icon,
+                size: 17,
+                color: checked
+                    ? AstroTrackColors.live
+                    : AstroTrackColors.textSecondary,
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: checked
+                            ? AstroTrackColors.textMuted
+                            : AstroTrackColors.textPrimary,
+                        decoration: checked
+                            ? TextDecoration.lineThrough
+                            : TextDecoration.none,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      detail,
+                      style: const TextStyle(
+                        color: AstroTrackColors.textMuted,
+                        fontSize: 11.5,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  detail,
-                  style: const TextStyle(
-                    color: AstroTrackColors.textSecondary,
-                    fontSize: 11.5,
-                    height: 1.35,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

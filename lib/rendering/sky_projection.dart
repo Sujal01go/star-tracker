@@ -26,6 +26,7 @@ class SkyProjection {
   late final Vector3 _rightVector;
   late final Vector3 _upVector;
   late final double _pixelsPerRadian;
+  late final double _minVisibleCosAngle;
 
   SkyProjection({
     required this.centerAzimuth,
@@ -73,6 +74,17 @@ class SkyProjection {
     final halfFovRadians = SphericalGeometry.toRadians(safeFov / 2.0);
     final minDimension = math.min(viewportSize.width, viewportSize.height);
     _pixelsPerRadian = minDimension / (2.0 * halfFovRadians);
+
+    // Precompute cosine of the max visible diagonal angle (+80px margin) so
+    // back-hemisphere and off-screen stars are rejected with one dot product.
+    final halfDiagPx =
+        math.sqrt(
+          viewportSize.width * viewportSize.width +
+              viewportSize.height * viewportSize.height,
+        ) /
+        2.0;
+    final maxAngleRad = (halfDiagPx + 96.0) / _pixelsPerRadian;
+    _minVisibleCosAngle = maxAngleRad >= math.pi ? -1.0 : math.cos(maxAngleRad);
   }
 
   /// Projects a horizontal sky coordinate (azimuth, altitude) onto screen.
@@ -86,6 +98,31 @@ class SkyProjection {
     return _projectDirection(direction);
   }
 
+  /// Computes the normalized screen-space bearing vector and angular separation
+  /// in degrees from the camera center toward [skyPos], even when [skyPos] lies
+  /// behind the camera.
+  ({Offset direction, double angleDegrees}) bearingTo(SkyPosition skyPos) {
+    final direction = (_skyDirectionCache[skyPos] ??=
+        SphericalGeometry.horizontalToUnitVector(
+          skyPos.azimuth,
+          skyPos.altitude,
+        ).normalized());
+    final zCamera = direction.dot(_forwardVector).clamp(-1.0, 1.0);
+    final xCamera = direction.dot(_rightVector);
+    final yCamera = direction.dot(_upVector);
+    final angleDeg = math.acos(zCamera) * (180.0 / math.pi);
+
+    final len = math.sqrt(xCamera * xCamera + yCamera * yCamera);
+    if (len < 1e-6) {
+      // Directly ahead or directly behind: default upward.
+      return (direction: const Offset(0.0, -1.0), angleDegrees: angleDeg);
+    }
+    return (
+      direction: Offset(xCamera / len, -yCamera / len),
+      angleDegrees: angleDeg,
+    );
+  }
+
   /// Projects azimuth and altitude in degrees directly onto screen pixels.
   Offset? projectCoordinates(double azimuthDeg, double altitudeDeg) {
     final direction = SphericalGeometry.horizontalToUnitVector(
@@ -96,9 +133,11 @@ class SkyProjection {
   }
 
   Offset? _projectDirection(Vector3 direction) {
+    final zCamera = direction.dot(_forwardVector).clamp(-1.0, 1.0);
+    if (zCamera < _minVisibleCosAngle) return null;
+
     final xCamera = direction.dot(_rightVector);
     final yCamera = direction.dot(_upVector);
-    final zCamera = direction.dot(_forwardVector).clamp(-1.0, 1.0);
     final sinTheta = math.sqrt(xCamera * xCamera + yCamera * yCamera);
 
     double xScreenOffset;

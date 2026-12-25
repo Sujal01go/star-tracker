@@ -1,7 +1,9 @@
+import 'dart:math' as math;
 import 'astronomical_time.dart';
 import 'spherical_geometry.dart';
 
-/// Calculations for Greenwich Mean Sidereal Time (GMST) and Local Sidereal Time (LST).
+/// Calculations for Greenwich Mean Sidereal Time (GMST), Apparent Sidereal
+/// Time (GAST with nutation), and Local Sidereal Time (LST).
 class SiderealTime {
   /// Computes the Greenwich Mean Sidereal Time (GMST) in degrees [0, 360)
   /// for a given Julian Date [jd].
@@ -23,6 +25,50 @@ class SiderealTime {
         ((t * t * t) / 38710000.0);
 
     return SphericalGeometry.normalizeDegrees360(gmstDeg);
+  }
+
+  /// Computes the equation of the equinoxes (GAST - GMST) in degrees using
+  /// Meeus Ch. 22 leading nutation terms (accurate to ~0.5 arcseconds).
+  static double equationOfEquinoxesDegrees(double jd) {
+    final t = AstronomicalTime.julianCenturiesJ2000(jd);
+    final omegaDeg = 125.04452 - 1934.136261 * t; // Moon's ascending node
+    final lSunDeg = 280.4665 + 36000.7698 * t; // Mean longitude of Sun
+    final lMoonDeg = 218.3165 + 481267.8813 * t; // Mean longitude of Moon
+
+    final omega = SphericalGeometry.toRadians(omegaDeg);
+    final twoLSun = SphericalGeometry.toRadians(2.0 * lSunDeg);
+    final twoLMoon = SphericalGeometry.toRadians(2.0 * lMoonDeg);
+    final twoOmega = SphericalGeometry.toRadians(2.0 * omegaDeg);
+
+    // Nutation in longitude Δψ in arcseconds
+    final deltaPsiArcsec =
+        (-17.20 * math.sin(omega)) -
+        (1.32 * math.sin(twoLSun)) -
+        (0.23 * math.sin(twoLMoon)) +
+        (0.21 * math.sin(twoOmega));
+
+    // Nutation in obliquity Δε in arcseconds
+    final deltaEpsArcsec =
+        (9.20 * math.cos(omega)) +
+        (0.57 * math.cos(twoLSun)) +
+        (0.10 * math.cos(twoLMoon)) -
+        (0.09 * math.cos(twoOmega));
+
+    // Mean obliquity ε0 in degrees (Laskar/IAU approximation)
+    final eps0Deg = 23.43929111 - (46.8150 * t) / 3600.0;
+    final trueEpsRad = SphericalGeometry.toRadians(
+      eps0Deg + (deltaEpsArcsec / 3600.0),
+    );
+
+    return (deltaPsiArcsec * math.cos(trueEpsRad)) / 3600.0;
+  }
+
+  /// Computes Greenwich Apparent Sidereal Time (GAST = GMST + Δψ·cos(ε))
+  /// in degrees [0, 360) for a given Julian Date [jd].
+  static double greenwichApparentSiderealTime(double jd) {
+    return SphericalGeometry.normalizeDegrees360(
+      greenwichMeanSiderealTime(jd) + equationOfEquinoxesDegrees(jd),
+    );
   }
 
   /// Computes Greenwich Mean Sidereal Time (GMST) in hours [0, 24).

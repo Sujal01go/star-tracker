@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import '../app/theme.dart';
 import '../rendering/star_rendering_style.dart';
 import '../sensors/heading_calibration.dart';
+import 'observatory_motion.dart';
 
-/// Minimal HUD indicator showing camera heading (Az, Alt), sensor accuracy, and calibration status.
+/// Minimal Alpine Slate telemetry readout showing Az, Alt, FOV, and live state.
 class OrientationIndicator extends StatelessWidget {
   final double azimuth;
   final double altitude;
+  final double? fieldOfView;
   final bool isTracking;
   final SensorAccuracy accuracy;
   final StarRenderingStyle style;
@@ -16,6 +18,7 @@ class OrientationIndicator extends StatelessWidget {
     super.key,
     required this.azimuth,
     required this.altitude,
+    this.fieldOfView,
     required this.isTracking,
     required this.accuracy,
     required this.style,
@@ -31,12 +34,12 @@ class OrientationIndicator extends StatelessWidget {
   Color _accuracyColor() {
     switch (accuracy) {
       case SensorAccuracy.high:
-        return const Color(0xFF2ED573);
+        return AstroTrackColors.live;
       case SensorAccuracy.medium:
-        return const Color(0xFFFFA502);
+        return AstroTrackColors.amber;
       case SensorAccuracy.low:
       case SensorAccuracy.unreliable:
-        return const Color(0xFFFF4757);
+        return AstroTrackColors.danger;
     }
   }
 
@@ -44,54 +47,75 @@ class OrientationIndicator extends StatelessWidget {
   Widget build(BuildContext context) {
     final isNight = style.nightMode;
     final bg = isNight
-        ? const Color(0xDD250404)
-        : AstroTrackColors.surface.withValues(alpha: 0.94);
-    final border = isNight ? const Color(0x66FF3333) : AstroTrackColors.line;
+        ? const Color(0xDC160404)
+        : const Color(0xDC101318);
+    final border = isNight
+        ? const Color(0x38FF3B30)
+        : AstroTrackColors.hairline;
     final textPrimary = style.textColor;
-    final textSecondary = style.secondaryTextColor;
+    final dotColor = isNight
+        ? const Color(0xFFFF3B30)
+        : (isTracking ? _accuracyColor() : AstroTrackColors.textMuted);
+
+    final fovText = fieldOfView != null
+        ? '  ·  ${fieldOfView!.round()}° FOV'
+        : '';
 
     return Material(
       color: bg,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16.0),
-        side: BorderSide(color: border, width: 1.0),
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: border, width: 0.75),
       ),
-      elevation: 2.0,
       child: InkWell(
-        borderRadius: BorderRadius.circular(16.0),
+        borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 5.0),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Accuracy status dot
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isTracking ? _accuracyColor() : textSecondary,
-                ),
+              LivePulseDot(
+                color: dotColor,
+                size: 5.5,
+                active: isTracking,
               ),
               const SizedBox(width: 6),
               Text(
-                'Az ${azimuth.toStringAsFixed(0)}° ${_cardinal(azimuth)}  Alt ${altitude.toStringAsFixed(0)}°',
+                '${azimuth.round() % 360}° ${_cardinal(azimuth)}  ·  ALT ${altitude.round()}°$fovText',
                 style: TextStyle(
                   color: textPrimary,
-                  fontSize: 11.0,
-                  fontFamily: 'monospace',
+                  fontSize: 10.5,
                   fontWeight: FontWeight.w600,
+                  letterSpacing: 0.2,
+                  fontFeatures: AstroTrackType.tabular,
                 ),
               ),
-              if (isTracking) ...[
-                const SizedBox(width: 4),
+              if (fieldOfView != null && fieldOfView! <= 30.0) ...[
+                const SizedBox(width: 6),
                 Text(
-                  '• AR',
+                  'HOP',
                   style: TextStyle(
-                    color: isNight ? Colors.redAccent : AstroTrackColors.accent,
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.bold,
+                    color: isNight
+                        ? const Color(0xFFFF6B63)
+                        : AstroTrackColors.accent,
+                    fontSize: 9.0,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
+                  ),
+                ),
+              ],
+              if (isTracking) ...[
+                const SizedBox(width: 6),
+                Text(
+                  'LIVE',
+                  style: TextStyle(
+                    color: isNight
+                        ? const Color(0xFFFF453A)
+                        : AstroTrackColors.amber,
+                    fontSize: 9.0,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
                   ),
                 ),
               ],

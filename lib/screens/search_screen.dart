@@ -10,8 +10,7 @@ import '../models/planet.dart';
 import '../models/sky_position.dart';
 import '../models/star.dart';
 import '../rendering/star_rendering_style.dart';
-import '../widgets/constellation_thumbnail.dart';
-import '../widgets/planet_thumbnail.dart';
+import '../widgets/celestial_icons.dart';
 
 /// The result returned when a user selects an object from search.
 class SearchResult {
@@ -28,14 +27,14 @@ class SearchResult {
   });
 }
 
-/// Filter tabs for search screen.
+/// Filter tabs for search screen (ordered from broad to specific).
 enum SearchTab {
-  deepSky('Deep Sky'),
   all('All'),
   planets('Planets'),
-  constellations('Constellations'),
   stars('Stars'),
-  visible('Visible now');
+  constellations('Constellations'),
+  deepSky('Deep Sky'),
+  visible('Visible');
 
   final String label;
   const SearchTab(this.label);
@@ -63,10 +62,19 @@ class PlanetSearchEntry extends SearchEntry {
   @override
   String get id => planet.id;
   @override
-  String get title => '${planet.symbol} ${planet.name}';
+  String get title => planet.name;
   @override
   String get subtitle =>
-      '${planet.phaseName} • Mag ${planet.apparentMagnitude.toStringAsFixed(1)} • ${planet.distanceMillionKm.toStringAsFixed(1)}M km';
+      '${planet.isSun || planet.isMoon ? planet.phaseName : typeLabel} · Mag ${planet.apparentMagnitude.toStringAsFixed(1)}';
+  String get typeLabel => switch (planet.type) {
+    PlanetType.sun => 'Star',
+    PlanetType.moon => 'Moon',
+    PlanetType.dwarfPlanet || PlanetType.pluto => 'Dwarf planet',
+    PlanetType.asteroid => 'Asteroid',
+    PlanetType.comet => 'Comet',
+    PlanetType.galileanMoon => 'Moon of Jupiter',
+    _ => 'Planet',
+  };
   @override
   String get typeBadge => planet.isSun
       ? 'SUN'
@@ -111,7 +119,7 @@ class ConstellationSearchEntry extends SearchEntry {
   @override
   String get typeBadge => 'CONSTELLATION';
   @override
-  Color get color => const Color(0xFF64B5F6);
+  Color get color => AstroTrackColors.accent;
   @override
   bool get isVisible => centerPosition.isVisible;
   @override
@@ -170,7 +178,7 @@ class DeepSkySearchEntry extends SearchEntry {
   @override
   String get typeBadge => object.objectType.toUpperCase();
   @override
-  Color get color => const Color(0xFFFFCA80);
+  Color get color => AstroTrackColors.warm;
   @override
   bool get isVisible => position.isVisible;
   @override
@@ -463,59 +471,55 @@ class _SearchScreenState extends State<SearchScreen> {
       );
     }
 
-    final highest = [...visiblePlanets]
-      ..sort((a, b) => b.$2.altitude.compareTo(a.$2.altitude));
-    final brightest = [
-      ...visiblePlanets,
-    ]..sort((a, b) => a.$1.apparentMagnitude.compareTo(b.$1.apparentMagnitude));
-    final largest = [...visiblePlanets]
-      ..sort(
-        (a, b) =>
-            b.$1.angularDiameterArcsec.compareTo(a.$1.angularDiameterArcsec),
-      );
-
-    return ListView(
+    return ListView.separated(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 16),
-      children: [
-        _PlanetSuggestionCard(
-          label: 'Highest in the sky',
-          metric: 'Alt ${highest.first.$2.altitude.toStringAsFixed(0)}°',
-          planet: highest.first.$1,
-          cardBg: cardBg,
-          borderColor: borderColor,
-          textPrimary: textPrimary,
-          textSecondary: textSecondary,
-          accent: accent,
-          onTap: () => _selectResult(SearchResult(planet: highest.first.$1)),
-        ),
-        const SizedBox(width: 10),
-        _PlanetSuggestionCard(
-          label: 'Brightest above horizon',
-          metric:
-              'Mag ${brightest.first.$1.apparentMagnitude.toStringAsFixed(1)}',
-          planet: brightest.first.$1,
-          cardBg: cardBg,
-          borderColor: borderColor,
-          textPrimary: textPrimary,
-          textSecondary: textSecondary,
-          accent: accent,
-          onTap: () => _selectResult(SearchResult(planet: brightest.first.$1)),
-        ),
-        const SizedBox(width: 10),
-        _PlanetSuggestionCard(
-          label: 'Best for detail',
-          metric:
-              '${largest.first.$1.angularDiameterArcsec.toStringAsFixed(1)}″ apparent size',
-          planet: largest.first.$1,
-          cardBg: cardBg,
-          borderColor: borderColor,
-          textPrimary: textPrimary,
-          textSecondary: textSecondary,
-          accent: accent,
-          onTap: () => _selectResult(SearchResult(planet: largest.first.$1)),
-        ),
-      ],
+      itemCount: visiblePlanets.length,
+      separatorBuilder: (_, _) => const SizedBox(width: 8),
+      itemBuilder: (context, index) {
+        final (planet, position) = visiblePlanets[index];
+        return InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => _selectResult(SearchResult(planet: planet)),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: borderColor, width: 0.75),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PlanetIcon(planet: planet, size: 28),
+                const SizedBox(width: 8),
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      planet.name,
+                      style: TextStyle(
+                        color: textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      '${position.altitude.round()}° high',
+                      style: TextStyle(
+                        color: accent,
+                        fontSize: 11,
+                        fontFeatures: AstroTrackType.tabular,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -527,8 +531,8 @@ class _SearchScreenState extends State<SearchScreen> {
         : AstroTrackColors.background;
     final cardBg = isNight ? const Color(0xFF1B0404) : AstroTrackColors.surface;
     final borderColor = isNight
-        ? const Color(0x55FF3333)
-        : AstroTrackColors.line;
+        ? const Color(0x38FF3333)
+        : AstroTrackColors.hairline;
     final textPrimary = widget.style.textColor;
     final textSecondary = widget.style.secondaryTextColor;
     final accent = isNight ? Colors.redAccent : AstroTrackColors.accent;
@@ -571,7 +575,7 @@ class _SearchScreenState extends State<SearchScreen> {
               decoration: InputDecoration(
                 filled: true,
                 fillColor: cardBg,
-                hintText: 'Search celestial objects',
+                hintText: 'Search planets, stars, constellations',
                 hintStyle: TextStyle(color: textSecondary),
                 prefixIcon: Icon(Icons.search, color: accent),
                 suffixIcon: _searchController.text.isNotEmpty
@@ -602,31 +606,21 @@ class _SearchScreenState extends State<SearchScreen> {
           if (widget.showObservingSuggestions &&
               _searchController.text.isEmpty) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
+              padding: const EdgeInsets.fromLTRB(18, 6, 18, 8),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Good targets right now',
-                      style: TextStyle(
-                        color: textPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      'Based on altitude, brightness, and apparent size',
-                      style: TextStyle(color: textSecondary, fontSize: 11),
-                    ),
-                  ],
+                child: Text(
+                  'Good targets right now',
+                  style: TextStyle(
+                    color: textPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
             SizedBox(
-              height: 140,
+              height: 54,
               child: AnimatedBuilder(
                 animation: widget.astronomyEngine,
                 builder: (context, _) => _buildPlanetSuggestions(
@@ -638,6 +632,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 10),
           ],
 
           // Fast category tabs
@@ -691,13 +686,13 @@ class _SearchScreenState extends State<SearchScreen> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                '${_filteredEntries.length} celestial objects found',
+                '${_filteredEntries.length} objects',
                 style: TextStyle(color: textSecondary, fontSize: 11.5),
               ),
             ),
           ),
 
-          // Results list
+          // Results list (unified tonal list with hairline dividers)
           Expanded(
             child: _filteredEntries.isEmpty
                 ? Center(
@@ -707,32 +702,27 @@ class _SearchScreenState extends State<SearchScreen> {
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16.0,
-                      vertical: 8.0,
-                    ),
+                    padding: const EdgeInsets.fromLTRB(16.0, 4.0, 16.0, 108.0),
                     itemCount: _filteredEntries.length,
-                    separatorBuilder: (context, index) =>
-                        const SizedBox(height: 8),
+                    separatorBuilder: (context, index) => Divider(
+                      height: 1,
+                      thickness: 0.6,
+                      indent: 62,
+                      color: borderColor,
+                    ),
                     itemBuilder: (context, index) {
                       final entry = _filteredEntries[index];
 
                       return InkWell(
-                        borderRadius: BorderRadius.circular(12.0),
+                        borderRadius: BorderRadius.circular(10.0),
                         onTap: () => _selectResult(entry.toResult()),
-                        child: Container(
+                        child: Padding(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 14.0,
-                            vertical: 12.0,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cardBg,
-                            borderRadius: BorderRadius.circular(12.0),
-                            border: Border.all(color: borderColor),
+                            horizontal: 4.0,
+                            vertical: 11.0,
                           ),
                           child: Row(
                             children: [
-                              // Visual indicator / icon
                               _buildLeadingIndicator(entry, isNight),
                               const SizedBox(width: 14),
                               Expanded(
@@ -741,32 +731,33 @@ class _SearchScreenState extends State<SearchScreen> {
                                   children: [
                                     Row(
                                       children: [
-                                        Expanded(
+                                        Flexible(
                                           child: Text(
                                             entry.title,
                                             style: TextStyle(
                                               color: textPrimary,
-                                              fontSize: 15.0,
-                                              fontWeight: FontWeight.bold,
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w600,
                                             ),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
-                                        const SizedBox(width: 6),
-                                        _buildTypeBadge(
+                                        const SizedBox(width: 8),
+                                        _buildTypeLabel(
                                           entry.typeBadge,
                                           isNight,
-                                          accent,
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 3),
+                                    const SizedBox(height: 2.5),
                                     Text(
                                       entry.subtitle,
                                       style: TextStyle(
-                                        color: textSecondary,
-                                        fontSize: 12.0,
+                                        color: isNight
+                                            ? textSecondary
+                                            : AstroTrackColors.textMuted,
+                                        fontSize: 11.5,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -775,46 +766,31 @@ class _SearchScreenState extends State<SearchScreen> {
                                 ),
                               ),
                               const SizedBox(width: 10),
-                              // Altitude indicator chip
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
+                                  Text(
+                                    '${entry.altitude >= 0 ? '+' : ''}${entry.altitude.toStringAsFixed(0)}°',
+                                    style: TextStyle(
                                       color: entry.isVisible
                                           ? (isNight
-                                                    ? const Color(0xFF661111)
-                                                    : AstroTrackColors
-                                                          .accentSoft)
-                                                .withValues(alpha: 0.6)
-                                          : Colors.white.withValues(
-                                              alpha: 0.05,
-                                            ),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      'Alt ${entry.altitude >= 0 ? '+' : ''}${entry.altitude.toStringAsFixed(0)}°',
-                                      style: TextStyle(
-                                        color: entry.isVisible
-                                            ? (isNight
-                                                  ? Colors.redAccent
-                                                  : const Color(0xFF4ECCA3))
-                                            : textSecondary,
-                                        fontSize: 11.0,
-                                        fontFamily: 'monospace',
-                                        fontWeight: FontWeight.bold,
-                                      ),
+                                                ? Colors.redAccent
+                                                : AstroTrackColors.accent)
+                                          : AstroTrackColors.textMuted,
+                                      fontSize: 13.0,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                     ),
                                   ),
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 1),
                                   Text(
-                                    entry.isVisible ? 'Visible' : 'Below horiz',
+                                    entry.isVisible ? 'Up' : 'Below',
                                     style: TextStyle(
-                                      color: textSecondary,
+                                      color: isNight
+                                          ? textSecondary
+                                          : AstroTrackColors.textMuted,
                                       fontSize: 10.0,
                                     ),
                                   ),
@@ -834,105 +810,62 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _buildLeadingIndicator(SearchEntry entry, bool isNight) {
     if (entry is PlanetSearchEntry) {
-      const texturedTypes = {
-        PlanetType.sun,
-        PlanetType.moon,
-        PlanetType.mercury,
-        PlanetType.venus,
-        PlanetType.mars,
-        PlanetType.jupiter,
-        PlanetType.saturn,
-        PlanetType.uranus,
-        PlanetType.neptune,
-        PlanetType.pluto,
-      };
-      if (!isNight && texturedTypes.contains(entry.planet.type)) {
-        return PlanetThumbnail(planetType: entry.planet.type, size: 34);
-      }
-      return Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: (isNight ? const Color(0xFFFF4444) : entry.color).withValues(
-            alpha: 0.16,
-          ),
-          border: Border.all(
-            color: (isNight ? const Color(0xFFFF6666) : entry.color).withValues(
-              alpha: 0.65,
-            ),
-          ),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          entry.planet.symbol,
-          style: TextStyle(
-            fontSize: 16,
-            color: isNight ? const Color(0xFFFF6666) : entry.color,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+      return PlanetIcon(
+        planet: entry.planet,
+        size: 36,
+        nightMode: isNight,
       );
     } else if (entry is DeepSkySearchEntry) {
       return Container(
-        width: 34,
-        height: 34,
+        width: 36,
+        height: 36,
         decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: entry.color.withValues(alpha: 0.18),
-          border: Border.all(color: entry.color.withValues(alpha: 0.55)),
+          borderRadius: BorderRadius.circular(10),
+          color: (isNight ? const Color(0xFFFF3B30) : entry.color).withValues(
+            alpha: 0.12,
+          ),
+          border: Border.all(
+            color: (isNight ? const Color(0x40FF3B30) : entry.color).withValues(
+              alpha: 0.35,
+            ),
+            width: 0.75,
+          ),
         ),
         alignment: Alignment.center,
-        child: Icon(Icons.blur_on, size: 20, color: entry.color),
+        child: Icon(
+          Icons.blur_on,
+          size: 19,
+          color: isNight ? const Color(0xFFFF5E54) : entry.color,
+        ),
       );
     } else if (entry is ConstellationSearchEntry) {
-      if (!isNight) {
-        return ConstellationThumbnail(
-          constellationIdOrName: entry.constellation.id,
-          size: 34,
-        );
-      }
-      return Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          color: const Color(0xFF1E0505),
-          border: Border.all(color: const Color(0xFF773232), width: 1.0),
-        ),
-        alignment: Alignment.center,
-        child: const Icon(
-          Icons.auto_awesome,
-          size: 18,
-          color: Color(0xFFFF6666),
-        ),
+      return ConstellationIcon(
+        constellation: entry.constellation,
+        starRepository: widget.repository,
+        size: 36,
+        nightMode: isNight,
+      );
+    } else if (entry is StarSearchEntry) {
+      return StarGlyphIcon(
+        color: entry.color,
+        apparentMagnitude: entry.star.apparentMagnitude,
+        size: 36,
+        nightMode: isNight,
       );
     } else {
-      // Star entry
-      return Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: (isNight ? const Color(0xFFFF3333) : entry.color).withValues(
-            alpha: 0.2,
-          ),
-        ),
-        alignment: Alignment.center,
-        child: Container(
-          width: 14,
-          height: 14,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: isNight ? const Color(0xFFFF4444) : entry.color,
-          ),
-        ),
+      return StarGlyphIcon(
+        color: entry.color,
+        size: 36,
+        nightMode: isNight,
       );
     }
   }
 
-  Widget _buildTypeBadge(String badge, bool isNight, Color accent) {
-    Color badgeColor;
+  Widget _buildTypeLabel(String badge, bool isNight) {
+    final label = badge.isEmpty
+        ? ''
+        : '${badge[0]}${badge.substring(1).toLowerCase()}';
+    Color color;
     switch (badge) {
       case 'PLANET':
       case 'SUN':
@@ -941,119 +874,21 @@ class _SearchScreenState extends State<SearchScreen> {
       case 'ASTEROID':
       case 'COMET':
       case 'GALILEAN MOON':
-        badgeColor = AstroTrackColors.warm;
+        color = isNight ? const Color(0xFFFF6666) : AstroTrackColors.warm;
         break;
       case 'CONSTELLATION':
-        badgeColor = AstroTrackColors.secondary;
+        color = isNight ? const Color(0xFFFF6666) : AstroTrackColors.secondary;
         break;
       default:
-        badgeColor = isNight ? Colors.redAccent : AstroTrackColors.accent;
+        color = isNight ? const Color(0xFFFF5555) : AstroTrackColors.accent;
     }
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-      decoration: BoxDecoration(
-        color: badgeColor.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: badgeColor.withValues(alpha: 0.4)),
-      ),
-      child: Text(
-        badge,
-        style: TextStyle(
-          color: badgeColor,
-          fontSize: 9.5,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.5,
-        ),
-      ),
-    );
-  }
-}
-
-class _PlanetSuggestionCard extends StatelessWidget {
-  final String label;
-  final String metric;
-  final Planet planet;
-  final Color cardBg;
-  final Color borderColor;
-  final Color textPrimary;
-  final Color textSecondary;
-  final Color accent;
-  final VoidCallback onTap;
-
-  const _PlanetSuggestionCard({
-    required this.label,
-    required this.metric,
-    required this.planet,
-    required this.cardBg,
-    required this.borderColor,
-    required this.textPrimary,
-    required this.textSecondary,
-    required this.accent,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 226,
-      child: Material(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(15),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(15),
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(15),
-              border: Border.all(color: borderColor),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: accent,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.1,
-                  ),
-                ),
-                const Spacer(),
-                Row(
-                  children: [
-                    PlanetThumbnail(planetType: planet.type, size: 38),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        planet.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    Icon(Icons.arrow_forward, color: accent, size: 15),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  metric,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: textSecondary, fontSize: 10.5),
-                ),
-              ],
-            ),
-          ),
-        ),
+    return Text(
+      label,
+      style: TextStyle(
+        color: color.withValues(alpha: 0.85),
+        fontSize: 10.5,
+        fontWeight: FontWeight.w500,
       ),
     );
   }

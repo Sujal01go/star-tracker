@@ -4,6 +4,7 @@ import '../services/planet_data_service.dart';
 
 /// Renders a planet image without decorative halo effects.
 class PlanetThumbnail extends StatelessWidget {
+  final String? planetId;
   final String? planetName;
   final PlanetType? planetType;
   final double size;
@@ -11,20 +12,25 @@ class PlanetThumbnail extends StatelessWidget {
 
   const PlanetThumbnail({
     super.key,
+    this.planetId,
     this.planetName,
     this.planetType,
     this.size = 56.0,
     this.heroTag,
   }) : assert(
-         planetName != null || planetType != null,
-         'Either planetName or planetType must be supplied',
+         planetId != null || planetName != null || planetType != null,
+         'One of planetId, planetName, or planetType must be supplied',
        );
 
   @override
   Widget build(BuildContext context) {
-    final assetPath = planetType != null
-        ? PlanetDataService.getAssetForType(planetType!)
-        : PlanetDataService.getAssetForName(planetName!);
+    final String assetPath =
+        (planetId != null && planetType != null
+            ? PlanetDataService.getOptionalAssetForBody(planetId!, planetType!)
+            : null) ??
+        (planetType != null
+            ? PlanetDataService.getAssetForType(planetType!)
+            : PlanetDataService.getAssetForName(planetName!));
 
     Widget imageWidget = Image.asset(
       assetPath,

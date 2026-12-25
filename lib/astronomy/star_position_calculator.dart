@@ -55,8 +55,8 @@ class StarPositionCalculator {
       dec = prec.declination;
     }
 
-    final gmst = SiderealTime.greenwichMeanSiderealTime(jd);
-    final lst = SiderealTime.localSiderealTime(gmst, location.longitude);
+    final gast = SiderealTime.greenwichApparentSiderealTime(jd);
+    final lst = SiderealTime.localSiderealTime(gast, location.longitude);
 
     return CoordinateTransform.equatorialToHorizontal(
       raDeg: ra,
@@ -68,8 +68,8 @@ class StarPositionCalculator {
   }
 
   /// High-performance batch calculator for an entire list of stars.
-  /// Precomputes common observer trigonometric invariants, GMST, and LST once
-  /// for optimal speed (~0.5ms for 3,000 stars).
+  /// Precomputes observer trig invariants, GAST/LST, and the IAU 1976 3×3
+  /// precession matrix once per batch so thousands of stars compute in ~0.3 ms.
   static Map<String, SkyPosition> computeBatchPositions({
     required List<Star> stars,
     required ObserverLocation location,
@@ -80,12 +80,18 @@ class StarPositionCalculator {
   }) {
     final jd = AstronomicalTime.julianDate(time.utcDateTime);
     final tCenturies = AstronomicalTime.julianCenturiesJ2000(jd);
-    final gmst = SiderealTime.greenwichMeanSiderealTime(jd);
+    final observationYear = 2000.0 + ((jd - 2451545.0) / 365.25);
+    final gmst = SiderealTime.greenwichApparentSiderealTime(jd);
     final lst = SiderealTime.localSiderealTime(gmst, location.longitude);
 
     final latRad = SphericalGeometry.toRadians(location.latitude);
     final sinLat = math.sin(latRad);
     final cosLat = math.cos(latRad);
+
+    final usePrec = applyPrecession && tCenturies.abs() >= 1e-7;
+    final prec = usePrec
+        ? CoordinateTransform.precessionMatrixJ2000(tCenturies)
+        : null;
 
     final Map<String, SkyPosition> results = {};
 
@@ -95,7 +101,6 @@ class StarPositionCalculator {
 
       if (star.properMotionRaMasYr != null &&
           star.properMotionDecMasYr != null) {
-        final observationYear = 2000.0 + ((jd - 2451545.0) / 365.25);
         final moved = CoordinateTransform.applyProperMotion(
           raDeg: ra,
           decDeg: dec,
@@ -107,14 +112,22 @@ class StarPositionCalculator {
         dec = moved.declination;
       }
 
-      if (applyPrecession && tCenturies.abs() > 0.001) {
-        final prec = CoordinateTransform.applyPrecessionJ2000(
-          raDeg: ra,
-          decDeg: dec,
-          tCenturies: tCenturies,
+      if (prec != null) {
+        final raRad0 = SphericalGeometry.toRadians(ra);
+        final decRad0 = SphericalGeometry.toRadians(dec);
+        final cosDec0 = math.cos(decRad0);
+        final x0 = cosDec0 * math.cos(raRad0);
+        final y0 = cosDec0 * math.sin(raRad0);
+        final z0 = math.sin(decRad0);
+        final x3 = prec.m00 * x0 + prec.m01 * y0 + prec.m02 * z0;
+        final y3 = prec.m10 * x0 + prec.m11 * y0 + prec.m12 * z0;
+        final z3 = prec.m20 * x0 + prec.m21 * y0 + prec.m22 * z0;
+        dec = SphericalGeometry.toDegrees(
+          math.asin(SphericalGeometry.clamp(z3, -1.0, 1.0)),
         );
-        ra = prec.rightAscension;
-        dec = prec.declination;
+        ra = SphericalGeometry.normalizeDegrees360(
+          SphericalGeometry.toDegrees(math.atan2(y3, x3)),
+        );
       }
 
       final hDeg = SphericalGeometry.normalizeDegrees360(lst - ra);

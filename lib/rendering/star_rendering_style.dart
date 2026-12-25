@@ -28,35 +28,35 @@ class StarRenderingStyle {
     this.starSizeScale = 1.0,
   });
 
-  // Background sky gradients
+  // Background sky gradients (Alpine Slate matte carbon-slate)
   Color get skyZenithColor =>
-      nightMode ? const Color(0xFF100202) : AstroTrackColors.background;
+      nightMode ? const Color(0xFF0A0202) : const Color(0xFF07090D);
   Color get skyHorizonColor =>
-      nightMode ? const Color(0xFF220505) : AstroTrackColors.surfaceMuted;
+      nightMode ? const Color(0xFF1A0404) : const Color(0xFF11161F);
   Color get groundColor =>
-      nightMode ? const Color(0xFF0D0000) : const Color(0xFF030508);
+      nightMode ? const Color(0xFF060000) : const Color(0xFF040507);
 
   // Line elements
   Color get constellationLineColor => nightMode
-      ? const Color(0xAAFF3333)
-      : AstroTrackColors.accent.withValues(alpha: 0.68);
+      ? const Color(0xAAFF3B30)
+      : AstroTrackColors.accent.withValues(alpha: 0.56);
   Color get gridLineColor =>
-      nightMode ? const Color(0x28FF2222) : const Color(0x2088AAFF);
+      nightMode ? const Color(0x26FF3B30) : const Color(0x269EB0C7);
   Color get horizonLineColor => nightMode
-      ? const Color(0xAAFF3333)
-      : AstroTrackColors.accentStrong.withValues(alpha: 0.72);
+      ? const Color(0x99FF3B30)
+      : const Color(0x85C5D0DF);
 
   // Typography
   Color get textColor =>
-      nightMode ? const Color(0xFFFF5555) : AstroTrackColors.textPrimary;
+      nightMode ? const Color(0xFFFF5E54) : AstroTrackColors.textPrimary;
   Color get secondaryTextColor =>
-      nightMode ? const Color(0xAAFF4444) : AstroTrackColors.textSecondary;
+      nightMode ? const Color(0xAAFF453A) : AstroTrackColors.accent;
   Color get cardinalColor =>
-      nightMode ? const Color(0xFFFF2222) : AstroTrackColors.warm;
+      nightMode ? const Color(0xFFFF3B30) : const Color(0xFFC8D4E3);
 
-  // Selection
+  // Selection (Optical Amber finder reticle)
   Color get selectionColor =>
-      nightMode ? const Color(0xFFFF2222) : AstroTrackColors.accent;
+      nightMode ? const Color(0xFFFF3B30) : AstroTrackColors.amber;
 
   /// Computes rendered screen radius (in pixels) for a star given its apparent magnitude.
   double getStarRadius(double magnitude) {

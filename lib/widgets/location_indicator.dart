@@ -3,7 +3,7 @@ import '../app/theme.dart';
 import '../models/observer_location.dart';
 import '../rendering/star_rendering_style.dart';
 
-/// Top bar indicator displaying active observer location and coordinates.
+/// Sleek Alpine Slate top bar location chip.
 class LocationIndicator extends StatelessWidget {
   final ObserverLocation location;
   final StarRenderingStyle style;
@@ -20,70 +20,55 @@ class LocationIndicator extends StatelessWidget {
   Widget build(BuildContext context) {
     final isNight = style.nightMode;
     final bg = isNight
-        ? const Color(0xDD250404)
-        : AstroTrackColors.surface.withValues(alpha: 0.94);
-    final border = isNight ? const Color(0x66FF3333) : AstroTrackColors.line;
+        ? const Color(0xDC160404)
+        : const Color(0xDC101318);
+    final border = isNight
+        ? const Color(0x38FF3B30)
+        : AstroTrackColors.hairline;
     final textPrimary = style.textColor;
-    final textSecondary = style.secondaryTextColor;
+    final textMuted = isNight
+        ? const Color(0x99FF6B63)
+        : AstroTrackColors.textMuted;
 
     final latStr = location.latitude >= 0
-        ? '${location.latitude.toStringAsFixed(2)}°N'
-        : '${(-location.latitude).toStringAsFixed(2)}°S';
-    final lonStr = location.longitude >= 0
-        ? '${location.longitude.toStringAsFixed(2)}°E'
-        : '${(-location.longitude).toStringAsFixed(2)}°W';
+        ? '${location.latitude.toStringAsFixed(1)}°N'
+        : '${(-location.latitude).toStringAsFixed(1)}°S';
 
     return Material(
       color: bg,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20.0),
-        side: BorderSide(color: border, width: 1.0),
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: border, width: 0.75),
       ),
-      elevation: 2.0,
       child: InkWell(
-        borderRadius: BorderRadius.circular(20.0),
+        borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 6.0),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
                 Icons.location_on_outlined,
-                size: 14.0,
-                color: isNight ? Colors.redAccent : AstroTrackColors.accent,
+                size: 14,
+                color: isNight ? const Color(0xFFFF453A) : AstroTrackColors.accent,
               ),
-              const SizedBox(width: 6.0),
+              const SizedBox(width: 6),
               Flexible(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      location.name,
-                      style: TextStyle(
-                        color: textPrimary,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      '$latStr, $lonStr',
-                      style: TextStyle(
-                        color: textSecondary,
-                        fontSize: 9.5,
-                        fontFamily: 'monospace',
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+                child: Text(
+                  '${location.name}  ·  $latStr',
+                  style: TextStyle(
+                    color: textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: AstroTrackType.tabular,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-              const SizedBox(width: 4.0),
-              Icon(Icons.arrow_drop_down, size: 16.0, color: textSecondary),
+              const SizedBox(width: 3),
+              Icon(Icons.keyboard_arrow_down, size: 15, color: textMuted),
             ],
           ),
         ),

@@ -125,8 +125,8 @@ class _TimeSelectionScreenState extends State<TimeSelectionScreen> {
         : AstroTrackColors.background;
     final cardBg = isNight ? const Color(0xFF1B0404) : AstroTrackColors.surface;
     final borderColor = isNight
-        ? const Color(0x55FF3333)
-        : AstroTrackColors.line;
+        ? const Color(0x38FF3333)
+        : AstroTrackColors.hairline;
     final textPrimary = widget.style.textColor;
     final textSecondary = widget.style.secondaryTextColor;
     final accent = isNight ? Colors.redAccent : AstroTrackColors.accent;
@@ -249,7 +249,7 @@ class _TimeSelectionScreenState extends State<TimeSelectionScreen> {
                         style: TextStyle(
                           color: textSecondary,
                           fontSize: 12.0,
-                          fontFamily: 'monospace',
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ],
@@ -333,7 +333,7 @@ class _TimeSelectionScreenState extends State<TimeSelectionScreen> {
                     textPrimary,
                     textSecondary,
                   ),
-                  const Divider(color: Colors.white10),
+                  const Divider(color: Color(0x335A5065)),
                   _diagRow(
                     'Centuries from J2000.0 (T)',
                     AstronomicalTime.julianCenturiesJ2000(
@@ -342,7 +342,7 @@ class _TimeSelectionScreenState extends State<TimeSelectionScreen> {
                     textPrimary,
                     textSecondary,
                   ),
-                  const Divider(color: Colors.white10),
+                  const Divider(color: Color(0x335A5065)),
                   _diagRow(
                     'Greenwich Sidereal Time (GMST)',
                     '${gmst.toStringAsFixed(2)}° (${(gmst / 15.0).toStringAsFixed(2)}h)',
@@ -397,8 +397,8 @@ class _TimeSelectionScreenState extends State<TimeSelectionScreen> {
             style: TextStyle(
               color: primaryColor,
               fontSize: 12.0,
-              fontFamily: 'monospace',
-              fontWeight: FontWeight.bold,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],

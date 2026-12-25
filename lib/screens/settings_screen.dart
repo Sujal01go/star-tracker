@@ -4,6 +4,7 @@ import '../astronomy/astronomy_engine.dart';
 import '../models/observer_location.dart';
 import '../rendering/star_rendering_style.dart';
 import '../sensors/device_orientation_service.dart';
+import '../services/ambient_music_service.dart';
 import '../services/location_service.dart';
 import '../services/preferences_service.dart';
 
@@ -31,11 +32,20 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late StarRenderingStyle _style;
   bool _isLocatingGps = false;
+  bool _ambientMusicEnabled = true;
 
   @override
   void initState() {
     super.initState();
     _style = widget.style;
+    _ambientMusicEnabled =
+        widget.preferencesService?.loadAmbientMusicEnabled() ?? true;
+  }
+
+  Future<void> _setAmbientMusicEnabled(bool enabled) async {
+    final musicService = AmbientMusicScope.of(context);
+    setState(() => _ambientMusicEnabled = enabled);
+    await musicService.setEnabled(enabled);
   }
 
   void _updateStyle(StarRenderingStyle newStyle) {
@@ -61,7 +71,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           content: Text(
             'Updated observer location to ${result.location!.name}',
           ),
-          backgroundColor: Colors.teal,
+          backgroundColor: AstroTrackColors.accentStrong,
         ),
       );
     } else {
@@ -199,8 +209,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : AstroTrackColors.background;
     final cardBg = isNight ? const Color(0xFF1B0404) : AstroTrackColors.surface;
     final borderColor = isNight
-        ? const Color(0x55FF3333)
-        : AstroTrackColors.line;
+        ? const Color(0x38FF3333)
+        : AstroTrackColors.hairline;
     final textPrimary = _style.textColor;
     final textSecondary = _style.secondaryTextColor;
     final accent = isNight ? Colors.redAccent : AstroTrackColors.accent;
@@ -259,7 +269,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           onPressed: _fetchGpsLocation,
                         ),
                 ),
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1, color: Color(0x335A5065)),
                 ListTile(
                   leading: Icon(
                     Icons.edit_location_alt_outlined,
@@ -271,7 +281,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   onTap: _showManualLocationDialog,
                 ),
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1, color: Color(0x335A5065)),
                 // Location presets dropdown
                 Padding(
                   padding: const EdgeInsets.symmetric(
@@ -338,7 +348,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   activeThumbColor: Colors.redAccent,
                   onChanged: (v) => _updateStyle(_style.copyWith(nightMode: v)),
                 ),
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1, color: Color(0x335A5065)),
                 SwitchListTile(
                   secondary: Icon(Icons.hub_outlined, color: textSecondary),
                   title: Text(
@@ -350,7 +360,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (v) =>
                       _updateStyle(_style.copyWith(showConstellationLines: v)),
                 ),
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1, color: Color(0x335A5065)),
                 SwitchListTile(
                   secondary: Icon(Icons.title, color: textSecondary),
                   title: Text(
@@ -362,7 +372,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (v) =>
                       _updateStyle(_style.copyWith(showConstellationNames: v)),
                 ),
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1, color: Color(0x335A5065)),
                 SwitchListTile(
                   secondary: Icon(Icons.grid_4x4, color: textSecondary),
                   title: Text(
@@ -374,7 +384,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (v) =>
                       _updateStyle(_style.copyWith(showCelestialGrid: v)),
                 ),
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1, color: Color(0x335A5065)),
                 SwitchListTile(
                   secondary: Icon(Icons.label_outline, color: textSecondary),
                   title: Text(
@@ -386,7 +396,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (v) =>
                       _updateStyle(_style.copyWith(showStarLabels: v)),
                 ),
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1, color: Color(0x335A5065)),
                 Padding(
                   padding: const EdgeInsets.all(16.0),
                   child: Column(
@@ -412,6 +422,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          _sectionTitle('AMBIENT SOUND', textSecondary),
+          Container(
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(12.0),
+              border: Border.all(color: borderColor),
+            ),
+            child: SwitchListTile(
+              secondary: Icon(Icons.music_note, color: accent),
+              title: Text(
+                'Quiet Space Music',
+                style: TextStyle(color: textPrimary),
+              ),
+              subtitle: Text(
+                'Original ambient tones at very low volume. Pauses when the app is in the background.',
+                style: TextStyle(color: textSecondary, fontSize: 12.0),
+              ),
+              value: _ambientMusicEnabled,
+              activeThumbColor: accent,
+              onChanged: _setAmbientMusicEnabled,
             ),
           ),
 
@@ -481,7 +516,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                 ),
-                const Divider(height: 24, color: Colors.white10),
+                const Divider(height: 24, color: Color(0x335A5065)),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(
@@ -534,7 +569,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (v) =>
                       widget.astronomyEngine.setPrecessionEnabled(v),
                 ),
-                const Divider(height: 1, color: Colors.white10),
+                const Divider(height: 1, color: Color(0x335A5065)),
                 SwitchListTile(
                   title: Text(
                     'Atmospheric Refraction',
@@ -588,9 +623,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         title,
         style: TextStyle(
           color: color,
-          fontSize: 11.0,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 0.8,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.7,
         ),
       ),
     );
@@ -632,8 +667,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _headingResetButton(String label, Color accent, Color textPrimary) {
     return OutlinedButton(
       style: OutlinedButton.styleFrom(
-        foregroundColor: Colors.white70,
-        side: const BorderSide(color: Colors.white24),
+        foregroundColor: AstroTrackColors.textPrimary,
+        side: const BorderSide(color: AstroTrackColors.line),
         padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
         minimumSize: const Size(60, 32),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8.0)),

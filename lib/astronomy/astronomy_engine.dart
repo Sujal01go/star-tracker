@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import '../models/constellation.dart';
 import '../models/constellation_boundary.dart';
@@ -10,6 +11,7 @@ import 'astronomical_time.dart';
 import 'coordinate_transform.dart';
 import 'planetary_ephemeris.dart';
 import 'sidereal_time.dart';
+import 'spherical_geometry.dart';
 import 'star_position_calculator.dart';
 
 /// Central astronomy engine for AstroTrack.
@@ -78,9 +80,9 @@ class AstronomyEngine extends ChangeNotifier {
   double get currentJulianDate =>
       AstronomicalTime.julianDate(_time.utcDateTime);
 
-  /// Current Greenwich Mean Sidereal Time in degrees.
+  /// Current Greenwich Apparent Sidereal Time in degrees (includes nutation).
   double get currentGmst =>
-      SiderealTime.greenwichMeanSiderealTime(currentJulianDate);
+      SiderealTime.greenwichApparentSiderealTime(currentJulianDate);
 
   /// Current Local Sidereal Time in degrees for the active observer.
   double get currentLst =>
@@ -328,19 +330,30 @@ class AstronomyEngine extends ChangeNotifier {
     final lst = currentLst;
     final lat = _location.latitude;
     final t = AstronomicalTime.julianCenturiesJ2000(currentJulianDate);
+    final prec = (_applyPrecession && t.abs() >= 1e-7)
+        ? CoordinateTransform.precessionMatrixJ2000(t)
+        : null;
     final Map<String, SkyPosition> result = {};
 
     for (final c in constellations) {
       double ra = c.centerRa;
       double dec = c.centerDec;
-      if (_applyPrecession && t.abs() > 0.001) {
-        final prec = CoordinateTransform.applyPrecessionJ2000(
-          raDeg: ra,
-          decDeg: dec,
-          tCenturies: t,
+      if (prec != null) {
+        final raRad = SphericalGeometry.toRadians(ra);
+        final decRad = SphericalGeometry.toRadians(dec);
+        final cosDec = math.cos(decRad);
+        final x0 = cosDec * math.cos(raRad);
+        final y0 = cosDec * math.sin(raRad);
+        final z0 = math.sin(decRad);
+        final x3 = prec.m00 * x0 + prec.m01 * y0 + prec.m02 * z0;
+        final y3 = prec.m10 * x0 + prec.m11 * y0 + prec.m12 * z0;
+        final z3 = prec.m20 * x0 + prec.m21 * y0 + prec.m22 * z0;
+        dec = SphericalGeometry.toDegrees(
+          math.asin(SphericalGeometry.clamp(z3, -1.0, 1.0)),
         );
-        ra = prec.rightAscension;
-        dec = prec.declination;
+        ra = SphericalGeometry.normalizeDegrees360(
+          SphericalGeometry.toDegrees(math.atan2(y3, x3)),
+        );
       }
       result[c.id] = CoordinateTransform.equatorialToHorizontal(
         raDeg: ra,
@@ -358,6 +371,9 @@ class AstronomyEngine extends ChangeNotifier {
     List<ConstellationBoundary> boundaries,
   ) {
     final t = AstronomicalTime.julianCenturiesJ2000(currentJulianDate);
+    final prec = (_applyPrecession && t.abs() >= 1e-7)
+        ? CoordinateTransform.precessionMatrixJ2000(t)
+        : null;
     final lst = currentLst;
     final latitude = _location.latitude;
     return [
@@ -367,14 +383,22 @@ class AstronomyEngine extends ChangeNotifier {
             () {
               var ra = point.rightAscension;
               var dec = point.declination;
-              if (_applyPrecession && t.abs() > 0.0001) {
-                final precessed = CoordinateTransform.applyPrecessionJ2000(
-                  raDeg: ra,
-                  decDeg: dec,
-                  tCenturies: t,
+              if (prec != null) {
+                final raRad = SphericalGeometry.toRadians(ra);
+                final decRad = SphericalGeometry.toRadians(dec);
+                final cosDec = math.cos(decRad);
+                final x0 = cosDec * math.cos(raRad);
+                final y0 = cosDec * math.sin(raRad);
+                final z0 = math.sin(decRad);
+                final x3 = prec.m00 * x0 + prec.m01 * y0 + prec.m02 * z0;
+                final y3 = prec.m10 * x0 + prec.m11 * y0 + prec.m12 * z0;
+                final z3 = prec.m20 * x0 + prec.m21 * y0 + prec.m22 * z0;
+                dec = SphericalGeometry.toDegrees(
+                  math.asin(SphericalGeometry.clamp(z3, -1.0, 1.0)),
                 );
-                ra = precessed.rightAscension;
-                dec = precessed.declination;
+                ra = SphericalGeometry.normalizeDegrees360(
+                  SphericalGeometry.toDegrees(math.atan2(y3, x3)),
+                );
               }
               return CoordinateTransform.equatorialToHorizontal(
                 raDeg: ra,

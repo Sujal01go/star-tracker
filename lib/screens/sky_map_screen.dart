@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:vector_math/vector_math_64.dart' show Vector3;
 import '../app/theme.dart';
 import '../astronomy/astronomy_engine.dart';
+import '../astronomy/celestial_details_helper.dart';
 import '../astronomy/spherical_geometry.dart';
 import '../data/asterism_catalogue.dart';
 import '../data/constellation_repository.dart';
@@ -24,11 +25,13 @@ import '../rendering/sky_projection.dart';
 import '../rendering/star_map_painter.dart';
 import '../rendering/star_rendering_style.dart';
 import '../sensors/device_orientation_service.dart';
+import '../sensors/magnetic_declination.dart';
 import '../services/constellation_asset_service.dart';
 import '../services/jpl_horizons_service.dart';
 import '../services/location_service.dart';
 import '../services/planet_data_service.dart';
 import '../services/preferences_service.dart';
+import '../services/star_sprite_service.dart';
 import '../widgets/location_indicator.dart';
 import '../widgets/orientation_indicator.dart';
 import '../widgets/sky_map_controls.dart';
@@ -64,8 +67,9 @@ class SkyMapScreen extends StatefulWidget {
 class SkyMapScreenState extends State<SkyMapScreen>
     with TickerProviderStateMixin {
   // Rendering & Camera parameters
-  double _fieldOfView = 65.0; // degrees
-  double _previousScaleFov = 65.0;
+  static const double _initialFieldOfView = 110.0;
+  double _fieldOfView = _initialFieldOfView; // degrees
+  double _previousScaleFov = _initialFieldOfView;
   double _previousGestureScale = 1.0;
   int _lastGesturePointerCount = 1;
   Offset? _lastPanFocalPoint;
@@ -74,12 +78,19 @@ class SkyMapScreenState extends State<SkyMapScreen>
   late final Ticker _inertiaTicker;
   late final Ticker _cameraPoseTicker;
   late final Ticker _planetPositionTicker;
+  late final Ticker _zoomTicker;
+  late final AnimationController _reticlePulseController;
   late final ValueNotifier<_SkyViewPose> _displayedPoseNotifier;
+  late final ValueNotifier<double> _fieldOfViewNotifier;
   late final ValueNotifier<Map<String, SkyPosition>>
   _displayedPlanetPositionsNotifier;
+  late final ValueNotifier<int> _skyRevisionNotifier;
+  late final ValueNotifier<String> _clockTextNotifier;
   late final Listenable _mapRenderListenable;
   late _SkyViewPose _displayedPose;
   _SkyViewPose? _cameraTargetPose;
+  double? _targetFieldOfView;
+  Duration? _lastZoomTick;
   Map<String, SkyPosition> _displayedPlanetPositions = {};
   Map<String, SkyPosition>? _planetTransitionStart;
   Map<String, SkyPosition>? _planetTransitionTarget;
@@ -108,6 +119,8 @@ class SkyMapScreenState extends State<SkyMapScreen>
 
   // Cached calculated sky positions
   Map<String, SkyPosition> _computedPositions = {};
+  Map<String, SkyPosition> _computedHoppingPositions = {};
+  DateTime? _lastHoppingComputedAt;
   Map<String, SkyPosition> _computedConstellationPositions = {};
   List<List<SkyPosition>> _computedConstellationBoundaryPositions = [];
   Map<String, SkyPosition> _computedDeepSkyPositions = {};
@@ -125,16 +138,28 @@ class SkyMapScreenState extends State<SkyMapScreen>
     _inertiaTicker = createTicker(_stepInertia);
     _cameraPoseTicker = createTicker(_stepCameraPose);
     _planetPositionTicker = createTicker(_stepPlanetPositionTransition);
+    _zoomTicker = createTicker(_stepZoom);
+    _reticlePulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
     _displayedPose = _readOrientationPose();
     _cameraTargetPose = _displayedPose;
     _displayedPoseNotifier = ValueNotifier(_displayedPose);
+    _fieldOfViewNotifier = ValueNotifier(_fieldOfView);
     _displayedPlanetPositionsNotifier = ValueNotifier(
       _displayedPlanetPositions,
     );
+    _skyRevisionNotifier = ValueNotifier(0);
+    _clockTextNotifier = ValueNotifier(_formatClock());
     _mapRenderListenable = Listenable.merge([
       _displayedPoseNotifier,
+      _fieldOfViewNotifier,
       _displayedPlanetPositionsNotifier,
+      _skyRevisionNotifier,
+      _reticlePulseController,
     ]);
+    _syncMagneticDeclination();
     _style =
         widget.preferencesService?.loadRenderingStyle() ??
         const StarRenderingStyle();
@@ -174,7 +199,7 @@ class SkyMapScreenState extends State<SkyMapScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Set observer location to ${result.location!.name}'),
-            backgroundColor: Colors.teal,
+            backgroundColor: AstroTrackColors.accentStrong,
             duration: const Duration(seconds: 3),
           ),
         );
@@ -205,12 +230,12 @@ class SkyMapScreenState extends State<SkyMapScreen>
           decoration: BoxDecoration(
             color: cardBg,
             borderRadius: BorderRadius.circular(20.0),
-            border: Border.all(color: borderColor, width: 1.2),
-            boxShadow: [
+            border: Border.all(color: borderColor, width: 0.8),
+            boxShadow: const [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.28),
-                blurRadius: 12.0,
-                offset: const Offset(0, 4),
+                color: Color(0x66000000),
+                blurRadius: 20.0,
+                offset: Offset(0, 6),
               ),
             ],
           ),
@@ -273,7 +298,7 @@ class SkyMapScreenState extends State<SkyMapScreen>
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text('Updated to ${result.location!.name}'),
-                        backgroundColor: Colors.teal,
+                        backgroundColor: AstroTrackColors.accentStrong,
                       ),
                     );
                   } else if (mounted) {
@@ -360,6 +385,7 @@ class SkyMapScreenState extends State<SkyMapScreen>
       _loadCatalogues(),
       PlanetDataService.preloadUiImages(),
       ConstellationAssetService.preloadUiImages(),
+      StarSpriteService.preloadUiImages(),
     ]);
     if (mounted) setState(() => _mapAssetsReady = true);
   }
@@ -601,8 +627,27 @@ class SkyMapScreenState extends State<SkyMapScreen>
     );
   }
 
+  String _formatClock() {
+    final localTime = widget.astronomyEngine.time.localDateTime;
+    return '${localTime.hour.toString().padLeft(2, '0')}:${localTime.minute.toString().padLeft(2, '0')}:${localTime.second.toString().padLeft(2, '0')}';
+  }
+
+  void _syncMagneticDeclination() {
+    final loc = widget.astronomyEngine.location;
+    widget.orientationService.setMagneticDeclination(
+      MagneticDeclination.estimate(
+        latitudeDeg: loc.latitude,
+        longitudeDeg: loc.longitude,
+        altitudeMeters: loc.altitudeMeters,
+        dateTime: widget.astronomyEngine.time.utcDateTime,
+      ),
+    );
+  }
+
   void _onAstronomyUpdated() {
     if (mounted) {
+      _syncMagneticDeclination();
+      _clockTextNotifier.value = _formatClock();
       _recomputeSkyPositions();
       _refreshHorizonsCoordinatesIfNeeded();
     }
@@ -668,10 +713,34 @@ class SkyMapScreenState extends State<SkyMapScreen>
         });
   }
 
+  void _recomputeStarHoppingPositionsIfNeeded({bool force = false}) {
+    final hopping = widget.starRepository.starHoppingStars;
+    if (hopping.isEmpty) return;
+    // Skip computing 4,828 stars while in wide-field view where they are hidden.
+    if (!force &&
+        _fieldOfView > 38.0 &&
+        _computedHoppingPositions.isNotEmpty) {
+      return;
+    }
+    final now = widget.astronomyEngine.time.utcDateTime;
+    final last = _lastHoppingComputedAt;
+    if (!force &&
+        last != null &&
+        _computedHoppingPositions.isNotEmpty &&
+        now.difference(last).abs() < const Duration(seconds: 15)) {
+      return;
+    }
+    _computedHoppingPositions = widget.astronomyEngine.computeBatch(hopping);
+    _lastHoppingComputedAt = now;
+  }
+
   void _recomputeSkyPositions() {
     _syncDisplayedPlanetPositions();
     _computedPositions = widget.astronomyEngine.computeBatch(
       widget.starRepository.allStars,
+    );
+    _recomputeStarHoppingPositionsIfNeeded(
+      force: _fieldOfView <= 38.0 && _computedHoppingPositions.isEmpty,
     );
     _computedConstellationPositions = widget.astronomyEngine
         .computeConstellationPositions(
@@ -703,7 +772,22 @@ class SkyMapScreenState extends State<SkyMapScreen>
     _computedMilkyWayPlane = widget.astronomyEngine
         .computeGalacticPlanePositions();
     if (mounted) {
-      setState(() {});
+      // Trigger canvas repaint without rebuilding the entire HUD every second.
+      _skyRevisionNotifier.value = _skyRevisionNotifier.value + 1;
+      if (_selectedStarId != null) {
+        setState(() {});
+      }
+    }
+  }
+
+  void _syncReticlePulse() {
+    if (_selectedStarId != null) {
+      if (!_reticlePulseController.isAnimating) {
+        _reticlePulseController.repeat(reverse: true);
+      }
+    } else if (_reticlePulseController.isAnimating) {
+      _reticlePulseController.stop();
+      _reticlePulseController.value = 0.0;
     }
   }
 
@@ -714,8 +798,13 @@ class SkyMapScreenState extends State<SkyMapScreen>
     _inertiaTicker.dispose();
     _cameraPoseTicker.dispose();
     _planetPositionTicker.dispose();
+    _zoomTicker.dispose();
+    _reticlePulseController.dispose();
     _displayedPoseNotifier.dispose();
+    _fieldOfViewNotifier.dispose();
     _displayedPlanetPositionsNotifier.dispose();
+    _skyRevisionNotifier.dispose();
+    _clockTextNotifier.dispose();
     widget.orientationService.removeListener(_onOrientationUpdated);
     widget.astronomyEngine.removeListener(_onAstronomyUpdated);
     super.dispose();
@@ -747,13 +836,13 @@ class SkyMapScreenState extends State<SkyMapScreen>
 
     if (details.pointerCount >= 2) {
       _gestureHadMultiplePointers = true;
-      // 2-finger pinch zoom
+      // 2-finger pinch zoom (down to 12° for deep telescope star-hopping)
       _lastPanFocalPoint = details.localFocalPoint;
       final scaleSinceAnchor = details.scale / _previousGestureScale;
-      final newFov = (_previousScaleFov / scaleSinceAnchor).clamp(25.0, 110.0);
-      setState(() {
-        _fieldOfView = newFov;
-      });
+      final newFov = (_previousScaleFov / scaleSinceAnchor).clamp(10.0, 110.0);
+      _fieldOfView = newFov;
+      if (newFov <= 38.0) _recomputeStarHoppingPositionsIfNeeded();
+      _fieldOfViewNotifier.value = newFov;
     } else if (details.pointerCount == 1 && _lastPanFocalPoint != null) {
       // Rotate the spherical camera like a trackball, keeping the patch of
       // sky under the finger attached to it throughout the drag.
@@ -886,60 +975,56 @@ class SkyMapScreenState extends State<SkyMapScreen>
     setState(() {
       _selectedStarId = hitId;
     });
+    _syncReticlePulse();
   }
 
   void _centerOnStar(Star star) {
-    final pos = _computedPositions[star.id];
-    if (pos != null) {
-      widget.orientationService.lookAt(
-        azimuth: pos.azimuth,
-        altitude: pos.altitude,
-      );
+    final pos =
+        _computedPositions[star.id] ??
+        _computedHoppingPositions[star.id] ??
+        widget.astronomyEngine.computeStarPosition(star);
+    if (!_computedPositions.containsKey(star.id) &&
+        !_computedHoppingPositions.containsKey(star.id)) {
+      _computedHoppingPositions[star.id] = pos;
+    }
+    setState(() {
+      _selectedStarId = star.id;
+    });
+    _syncReticlePulse();
+    widget.orientationService.lookAt(
+      azimuth: pos.azimuth,
+      altitude: pos.altitude,
+    );
+    if (star.apparentMagnitude > 5.0 && _fieldOfView > 24.0) {
+      _animateZoomTo(22.0);
+    } else if (_fieldOfView > 75.0) {
+      _animateZoomTo(68.0);
     }
   }
 
   void centerOnStar(Star star) => _centerOnStar(star);
 
   void _centerOnDeepSkyObject(DeepSkyObject object) {
-    final pos = _computedDeepSkyPositions[object.id];
-    if (pos == null) return;
+    final pos =
+        _computedDeepSkyPositions[object.id] ??
+        widget.astronomyEngine.equatorialToHorizontal(
+          object.rightAscension,
+          object.declination,
+        );
     setState(() => _selectedStarId = object.id);
+    _syncReticlePulse();
     widget.orientationService.lookAt(
       azimuth: pos.azimuth,
       altitude: pos.altitude,
     );
+    final desiredFov = object.visibilityClass == 'featured' ? 58.0 : 38.0;
+    if (_fieldOfView > desiredFov) {
+      _animateZoomTo(desiredFov);
+    }
   }
 
   void centerOnDeepSkyObject(DeepSkyObject object) =>
       _centerOnDeepSkyObject(object);
-
-  void _showDeepSkyDetails(DeepSkyObject object) {
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: _style.nightMode
-            ? const Color(0xFF1E0505)
-            : AstroTrackColors.surface,
-        title: Text(object.name, style: TextStyle(color: _style.textColor)),
-        content: SingleChildScrollView(
-          child: Text(
-            '${object.objectType}\n${object.catalogueName}'
-            '${object.aliases.isEmpty ? '' : '\n${object.aliases.join(', ')}'}'
-            '\n\n${object.description}'
-            '\n\nCoordinates: J${object.coordinateEpoch.toStringAsFixed(0)}'
-            '\nSource: ${object.source}',
-            style: TextStyle(color: _style.secondaryTextColor, height: 1.4),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text('Close', style: TextStyle(color: _style.textColor)),
-          ),
-        ],
-      ),
-    );
-  }
 
   void centerOnPlanet(Planet planet) => _centerOnPlanet(planet);
 
@@ -954,33 +1039,51 @@ class SkyMapScreenState extends State<SkyMapScreen>
   }
 
   void _centerOnPlanet(Planet planet) {
-    final pos = widget.astronomyEngine.solarSystemPositions[planet.id];
-    if (pos != null) {
-      widget.orientationService.lookAt(
-        azimuth: pos.azimuth,
-        altitude: pos.altitude,
-      );
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            pos.isVisible
-                ? 'Centered on ${planet.symbol} ${planet.name} (Altitude ${pos.altitude.toStringAsFixed(1)}°)'
-                : 'Centered on ${planet.symbol} ${planet.name} (Currently below horizon, Alt ${pos.altitude.toStringAsFixed(1)}°)',
-          ),
-          duration: const Duration(seconds: 2),
-          backgroundColor: pos.isVisible
-              ? AstroTrackColors.accentStrong
-              : const Color(0xFF493D24),
-        ),
-      );
+    final pos =
+        widget.astronomyEngine.solarSystemPositions[planet.id] ??
+        widget.astronomyEngine.equatorialToHorizontal(
+          planet.rightAscension,
+          planet.declination,
+        );
+    setState(() {
+      _selectedStarId = planet.id;
+    });
+    _syncReticlePulse();
+    widget.orientationService.lookAt(
+      azimuth: pos.azimuth,
+      altitude: pos.altitude,
+    );
+    if (planet.isGalileanMoon && _fieldOfView > 24.0) {
+      _animateZoomTo(22.0);
+    } else if ((planet.type == PlanetType.asteroid ||
+            planet.type == PlanetType.dwarfPlanet ||
+            planet.type == PlanetType.comet) &&
+        _fieldOfView > 36.0) {
+      _animateZoomTo(34.0);
+    } else if (_fieldOfView > 80.0) {
+      _animateZoomTo(68.0);
     }
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          pos.isVisible
+              ? 'Pointing at ${planet.symbol} ${planet.name} (Alt ${pos.altitude.toStringAsFixed(1)}°)'
+              : 'Pointing at ${planet.symbol} ${planet.name} (Below horizon, Alt ${pos.altitude.toStringAsFixed(1)}°)',
+        ),
+        duration: const Duration(seconds: 2),
+        backgroundColor: pos.isVisible
+            ? AstroTrackColors.accentStrong
+            : AstroTrackColors.surfaceRaised,
+      ),
+    );
   }
 
   void _centerOnConstellation(Constellation constellation) {
     setState(() {
       _selectedStarId = constellation.id;
     });
+    _syncReticlePulse();
     final pos = widget.astronomyEngine.equatorialToHorizontal(
       constellation.centerRa,
       constellation.centerDec,
@@ -989,33 +1092,67 @@ class SkyMapScreenState extends State<SkyMapScreen>
       azimuth: pos.azimuth,
       altitude: pos.altitude,
     );
+    if (_fieldOfView > 72.0) {
+      _animateZoomTo(65.0);
+    }
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           pos.isVisible
-              ? 'Centered on ${constellation.name} (${constellation.englishName})'
-              : 'Centered on ${constellation.name} (Currently below horizon, Alt ${pos.altitude.toStringAsFixed(1)}°)',
+              ? 'Pointing at ${constellation.name} (${constellation.englishName})'
+              : 'Pointing at ${constellation.name} (Currently below horizon, Alt ${pos.altitude.toStringAsFixed(1)}°)',
         ),
         duration: const Duration(seconds: 2),
         backgroundColor: pos.isVisible
             ? AstroTrackColors.accentStrong
-            : const Color(0xFF493D24),
+            : AstroTrackColors.surfaceRaised,
       ),
     );
   }
 
-  void _zoomIn() {
-    setState(() {
-      _fieldOfView = (_fieldOfView - 10.0).clamp(25.0, 110.0);
-    });
+  void _animateZoomTo(double targetFov) {
+    _targetFieldOfView = targetFov.clamp(10.0, 110.0);
+    if (_targetFieldOfView! <= 38.0) {
+      _recomputeStarHoppingPositionsIfNeeded();
+    }
+    if (!_zoomTicker.isActive) {
+      _lastZoomTick = null;
+      _zoomTicker.start();
+    }
   }
 
-  void _zoomOut() {
-    setState(() {
-      _fieldOfView = (_fieldOfView + 10.0).clamp(25.0, 110.0);
-    });
+  void _stepZoom(Duration elapsed) {
+    if (!mounted) return;
+    final prev = _lastZoomTick;
+    _lastZoomTick = elapsed;
+    if (prev == null) return;
+    final target = _targetFieldOfView;
+    if (target == null) {
+      _zoomTicker.stop();
+      return;
+    }
+    final dt = ((elapsed - prev).inMicroseconds / 1000000.0)
+        .clamp(0.0, 0.05)
+        .toDouble();
+    final alpha = 1.0 - math.exp(-dt / 0.085);
+    final next = _fieldOfView + (target - _fieldOfView) * alpha;
+    if ((next - target).abs() < 0.08) {
+      _fieldOfView = target;
+      _fieldOfViewNotifier.value = target;
+      _targetFieldOfView = null;
+      _lastZoomTick = null;
+      _zoomTicker.stop();
+    } else {
+      _fieldOfView = next;
+      _fieldOfViewNotifier.value = next;
+    }
   }
+
+  void _zoomIn() => _animateZoomTo((_targetFieldOfView ?? _fieldOfView) - 12.0);
+
+  void _zoomOut() =>
+      _animateZoomTo((_targetFieldOfView ?? _fieldOfView) + 12.0);
 
   Future<void> _openSearch() async {
     final SearchResult? selected = await Navigator.of(context)
@@ -1098,12 +1235,12 @@ class SkyMapScreenState extends State<SkyMapScreen>
               decoration: BoxDecoration(
                 color: cardBg,
                 borderRadius: BorderRadius.circular(20.0),
-                border: Border.all(color: borderColor, width: 1.2),
-                boxShadow: [
+                border: Border.all(color: borderColor, width: 0.8),
+                boxShadow: const [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.28),
-                    blurRadius: 12.0,
-                    offset: const Offset(0, 4),
+                    color: Color(0x66000000),
+                    blurRadius: 20.0,
+                    offset: Offset(0, 6),
                   ),
                 ],
               ),
@@ -1140,9 +1277,18 @@ class SkyMapScreenState extends State<SkyMapScreen>
                     'Heading Offset: ${offset >= 0 ? "+" : ""}${offset.toStringAsFixed(1)}°',
                     style: TextStyle(
                       color: accent,
-                      fontSize: 15.0,
-                      fontFamily: 'monospace',
-                      fontWeight: FontWeight.bold,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Auto magnetic declination (WMM2025): ${widget.orientationService.calibration.magneticDeclination >= 0 ? "+" : ""}${widget.orientationService.calibration.magneticDeclination.toStringAsFixed(1)}°',
+                    style: TextStyle(
+                      color: textSecondary.withValues(alpha: 0.8),
+                      fontSize: 11.0,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -1271,8 +1417,8 @@ class SkyMapScreenState extends State<SkyMapScreen>
   ) {
     return OutlinedButton(
       style: OutlinedButton.styleFrom(
-        foregroundColor: Colors.white70,
-        side: const BorderSide(color: Colors.white24),
+        foregroundColor: AstroTrackColors.textPrimary,
+        side: const BorderSide(color: AstroTrackColors.line),
         padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
         minimumSize: const Size(60, 32),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8.0)),
@@ -1308,6 +1454,84 @@ class SkyMapScreenState extends State<SkyMapScreen>
     );
   }
 
+  void _openDeepSkyDetails(DeepSkyObject object) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StarDetailsScreen(
+          deepSkyObject: object,
+          astronomyEngine: widget.astronomyEngine,
+          style: _style,
+        ),
+      ),
+    );
+  }
+
+  void _openConstellationDetails(Constellation constellation) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StarDetailsScreen(
+          constellation: constellation,
+          astronomyEngine: widget.astronomyEngine,
+          style: _style,
+        ),
+      ),
+    );
+  }
+
+  String? _computeCardVisibilitySummary({
+    Star? star,
+    DeepSkyObject? deepSkyObject,
+    Constellation? constellation,
+  }) {
+    final engine = widget.astronomyEngine;
+    if (star != null) {
+      final schedule = FixedTargetVisibilityCalculator.computeSchedule(
+        id: star.id,
+        name: star.displayName,
+        rightAscensionDeg: star.rightAscension,
+        declinationDeg: star.declination,
+        apparentMagnitude: star.apparentMagnitude,
+        engine: engine,
+        sampleMinutes: 20,
+      );
+      return CelestialDetailsHelper.compactWindowLine(
+        schedule,
+        darkSkyOnly: true,
+      );
+    }
+    if (deepSkyObject != null) {
+      final schedule = FixedTargetVisibilityCalculator.computeSchedule(
+        id: deepSkyObject.id,
+        name: deepSkyObject.name,
+        rightAscensionDeg: deepSkyObject.rightAscension,
+        declinationDeg: deepSkyObject.declination,
+        apparentMagnitude: deepSkyObject.apparentMagnitude ?? 8.0,
+        engine: engine,
+        sampleMinutes: 20,
+      );
+      return CelestialDetailsHelper.compactWindowLine(
+        schedule,
+        darkSkyOnly: true,
+      );
+    }
+    if (constellation != null) {
+      final schedule = FixedTargetVisibilityCalculator.computeSchedule(
+        id: constellation.id,
+        name: constellation.name,
+        rightAscensionDeg: constellation.centerRa,
+        declinationDeg: constellation.centerDec,
+        apparentMagnitude: 2.0,
+        engine: engine,
+        sampleMinutes: 20,
+      );
+      return CelestialDetailsHelper.compactWindowLine(
+        schedule,
+        darkSkyOnly: true,
+      );
+    }
+    return null;
+  }
+
   void _openStarDetails(Star star) {
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -1334,9 +1558,13 @@ class SkyMapScreenState extends State<SkyMapScreen>
 
   @override
   Widget build(BuildContext context) {
+    _syncReticlePulse();
     final isNight = _style.nightMode;
     final textPrimary = _style.textColor;
     final accent = isNight ? Colors.redAccent : AstroTrackColors.accent;
+    final cosmicBackgroundImage = PlanetDataService.cosmicBackgroundImage;
+    final hasStaticBackground =
+        !isNight && _mapAssetsReady && cosmicBackgroundImage != null;
 
     final selectedStar = _selectedStarId != null
         ? widget.starRepository.getStarById(_selectedStarId!)
@@ -1358,7 +1586,8 @@ class SkyMapScreenState extends State<SkyMapScreen>
         ? _deepSkyRepository.getById(_selectedStarId!)
         : null;
     final selectedPosition = selectedStar != null
-        ? _computedPositions[selectedStar.id]
+        ? (_computedPositions[selectedStar.id] ??
+              _computedHoppingPositions[selectedStar.id])
         : (selectedPlanet != null
               ? widget.astronomyEngine.solarSystemPositions[selectedPlanet.id]
               : (selectedConstellation != null
@@ -1367,12 +1596,8 @@ class SkyMapScreenState extends State<SkyMapScreen>
                           ? _computedDeepSkyPositions[selectedDeepSkyObject.id]
                           : null)));
 
-    final localTime = widget.astronomyEngine.time.localDateTime;
-    final timeStr =
-        '${localTime.hour.toString().padLeft(2, '0')}:${localTime.minute.toString().padLeft(2, '0')}:${localTime.second.toString().padLeft(2, '0')}';
-
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: AstroTrackColors.background,
       body: LayoutBuilder(
         builder: (context, constraints) {
           final viewportSize = Size(
@@ -1383,6 +1608,25 @@ class SkyMapScreenState extends State<SkyMapScreen>
           return Stack(
             fit: StackFit.expand,
             children: [
+              if (hasStaticBackground)
+                Positioned.fill(
+                  child: RepaintBoundary(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        RawImage(
+                          image: cosmicBackgroundImage,
+                          fit: BoxFit.cover,
+                          color: const Color(0xCFFFFFFF),
+                          colorBlendMode: BlendMode.modulate,
+                          filterQuality: FilterQuality.medium,
+                        ),
+                        const ColoredBox(color: Color(0x4408070E)),
+                      ],
+                    ),
+                  ),
+                ),
+
               // 1. Interactive Star Canvas with Touch Pan & Pinch Zoom
               GestureDetector(
                 onScaleStart: (details) => _onScaleStart(details, viewportSize),
@@ -1406,12 +1650,22 @@ class SkyMapScreenState extends State<SkyMapScreen>
                         painter: StarMapPainter(
                           stars: widget.starRepository.allStars,
                           starPositions: _computedPositions,
+                          starHoppingStars:
+                              widget.starRepository.starHoppingStars,
+                          starHoppingPositions: _computedHoppingPositions,
                           planets: widget.astronomyEngine.solarSystemObjects,
                           planetPositions:
                               _displayedPlanetPositionsNotifier.value,
                           planetImages: _mapAssetsReady
                               ? PlanetDataService.uiImages
                               : null,
+                          planetImagesById: _mapAssetsReady
+                              ? PlanetDataService.uiImagesById
+                              : null,
+                          starSprites: _mapAssetsReady
+                              ? StarSpriteService.uiImages
+                              : null,
+                          paintBackground: !hasStaticBackground,
                           constellations:
                               widget.constellationRepository.allConstellations,
                           constellationPositions:
@@ -1430,6 +1684,13 @@ class SkyMapScreenState extends State<SkyMapScreen>
                           projection: projection,
                           style: _style,
                           selectedStarId: _selectedStarId,
+                          selectedTargetPosition: selectedPosition,
+                          selectedTargetLabel:
+                              selectedPlanet?.name ??
+                              selectedStar?.displayName ??
+                              selectedDeepSkyObject?.name ??
+                              selectedConstellation?.name,
+                          reticlePulse: _reticlePulseController.value,
                           onRenderedPositions: (positions) {
                             _renderedStarOffsets = positions;
                           },
@@ -1458,26 +1719,25 @@ class SkyMapScreenState extends State<SkyMapScreen>
 
                     const SizedBox(width: 8),
 
-                    // Time Chip
+                    // Time Chip (isolated listener avoids rebuilding the full screen every second)
                     InkWell(
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(12),
                       onTap: _openTimeSelection,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10.0,
-                          vertical: 6.0,
+                          vertical: 8.0,
                         ),
                         decoration: BoxDecoration(
-                          color:
-                              (isNight
-                                      ? const Color(0xFF250404)
-                                      : const Color(0xFF0D1627))
-                                  .withValues(alpha: 0.85),
-                          borderRadius: BorderRadius.circular(16.0),
+                          color: isNight
+                              ? const Color(0xDC160404)
+                              : const Color(0xDC101318),
+                          borderRadius: BorderRadius.circular(10.0),
                           border: Border.all(
                             color: isNight
-                                ? const Color(0x66FF3333)
-                                : AstroTrackColors.line,
+                                ? const Color(0x38FF3B30)
+                                : AstroTrackColors.hairline,
+                            width: 0.75,
                           ),
                         ),
                         child: Row(
@@ -1491,13 +1751,18 @@ class SkyMapScreenState extends State<SkyMapScreen>
                               color: accent,
                             ),
                             const SizedBox(width: 5.0),
-                            Text(
-                              timeStr,
-                              style: TextStyle(
-                                color: textPrimary,
-                                fontSize: 11.5,
-                                fontFamily: 'monospace',
-                                fontWeight: FontWeight.bold,
+                            ValueListenableBuilder<String>(
+                              valueListenable: _clockTextNotifier,
+                              builder: (context, value, _) => Text(
+                                value,
+                                style: TextStyle(
+                                  color: textPrimary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
                               ),
                             ),
                           ],
@@ -1530,164 +1795,197 @@ class SkyMapScreenState extends State<SkyMapScreen>
                 ),
               ),
 
-              // 3. Sub-header: Orientation & Heading HUD
+              // 3. Sub-header: Orientation, Altitude & FOV Readout
               Positioned(
-                top: MediaQuery.of(context).padding.top + 54.0,
-                left: 14.0,
+                top: MediaQuery.of(context).padding.top + 56.0,
+                left: 12.0,
                 child: AnimatedBuilder(
-                  animation: _displayedPoseNotifier,
-                  builder: (context, _) => AnimatedBuilder(
-                    animation: widget.orientationService,
-                    builder: (context, _) => OrientationIndicator(
-                      azimuth: _displayedPoseNotifier.value.azimuth,
-                      altitude: _displayedPoseNotifier.value.altitude,
-                      isTracking: widget.orientationService.isTrackingActive,
-                      accuracy: widget.orientationService.calibration.accuracy,
-                      style: _style,
-                      onTap: _showHeadingCalibrationSheet,
+                  animation: Listenable.merge([
+                    _displayedPoseNotifier,
+                    _fieldOfViewNotifier,
+                  ]),
+                  builder: (context, _) => OrientationIndicator(
+                    azimuth: _displayedPoseNotifier.value.azimuth,
+                    altitude: _displayedPoseNotifier.value.altitude,
+                    fieldOfView: _fieldOfViewNotifier.value,
+                    isTracking: widget.orientationService.isTrackingActive,
+                    accuracy: widget.orientationService.calibration.accuracy,
+                    style: _style,
+                    onTap: _showHeadingCalibrationSheet,
+                  ),
+                ),
+              ),
+
+              // 4. Compact grouped map tool rails
+              Positioned(
+                left: 12.0,
+                top: MediaQuery.of(context).padding.top + 96.0,
+                bottom: MediaQuery.of(context).padding.bottom + 84.0,
+                child: SizedBox(
+                  width: 44,
+                  child: SingleChildScrollView(
+                    child: AnimatedBuilder(
+                      animation: widget.orientationService,
+                      builder: (context, _) => SkyMapControls(
+                        style: _style,
+                        isTrackingActive:
+                            widget.orientationService.isTrackingActive,
+                        hasSensors: widget.orientationService.hasSensors,
+                        onToggleTracking: () {
+                          widget.orientationService.toggleTracking();
+                          final isNowTracking =
+                              widget.orientationService.isTrackingActive;
+                          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                isNowTracking
+                                    ? 'Device Orientation Tracking Active (AR Mode)'
+                                    : 'Manual Touch Pan Mode Active',
+                              ),
+                              duration: const Duration(seconds: 1),
+                              backgroundColor: isNowTracking
+                                  ? AstroTrackColors.accentStrong
+                                  : AstroTrackColors.surfaceRaised,
+                            ),
+                          );
+                        },
+                        onZoomIn: _zoomIn,
+                        onZoomOut: _zoomOut,
+                        onToggleConstellations: () {
+                          setState(() {
+                            _style = _style.copyWith(
+                              showConstellationLines:
+                                  !_style.showConstellationLines,
+                            );
+                          });
+                          widget.preferencesService?.saveRenderingStyle(_style);
+                        },
+                        onToggleConstellationArt: () {
+                          setState(() {
+                            _style = _style.copyWith(
+                              showConstellationArt:
+                                  !_style.showConstellationArt,
+                            );
+                          });
+                          widget.preferencesService?.saveRenderingStyle(_style);
+                        },
+                        onToggleDeclutter: () {
+                          setState(() {
+                            _style = _style.copyWith(
+                              hideLeastFamousStars:
+                                  !_style.hideLeastFamousStars,
+                            );
+                          });
+                          widget.preferencesService?.saveRenderingStyle(_style);
+                          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                _style.hideLeastFamousStars
+                                    ? 'Declutter mode: Showing famous stars only'
+                                    : 'Detailed mode: Showing all stars',
+                              ),
+                              duration: const Duration(seconds: 1),
+                              backgroundColor: AstroTrackColors.accentStrong,
+                            ),
+                          );
+                        },
+                        onToggleGrid: () {
+                          setState(() {
+                            _style = _style.copyWith(
+                              showCelestialGrid: !_style.showCelestialGrid,
+                            );
+                          });
+                          widget.preferencesService?.saveRenderingStyle(_style);
+                        },
+                        onToggleNightMode: () {
+                          setState(() {
+                            _style = _style.copyWith(
+                              nightMode: !_style.nightMode,
+                            );
+                          });
+                          widget.preferencesService?.saveRenderingStyle(_style);
+                        },
+                        onResetView: () {
+                          widget.orientationService.lookAt(
+                            azimuth: _displayedPose.azimuth,
+                            altitude: 85.0, // Look up at zenith
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
               ),
 
-              // 4. Floating Action Controls (Right side)
+              // 5. Selected Star, Planet, or Constellation Information Card
               Positioned(
-                right: 14.0,
-                top: MediaQuery.of(context).padding.top + 90.0,
-                child: AnimatedBuilder(
-                  animation: widget.orientationService,
-                  builder: (context, _) => SkyMapControls(
-                    style: _style,
-                    isTrackingActive:
-                        widget.orientationService.isTrackingActive,
-                    hasSensors: widget.orientationService.hasSensors,
-                    onToggleTracking: () {
-                      widget.orientationService.toggleTracking();
-                      final isNowTracking =
-                          widget.orientationService.isTrackingActive;
-                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            isNowTracking
-                                ? 'Device Orientation Tracking Active (AR Mode)'
-                                : 'Manual Touch Pan Mode Active',
-                          ),
-                          duration: const Duration(seconds: 1),
-                          backgroundColor: isNowTracking
-                              ? AstroTrackColors.accentStrong
-                              : AstroTrackColors.surfaceRaised,
-                        ),
-                      );
-                    },
-                    onZoomIn: _zoomIn,
-                    onZoomOut: _zoomOut,
-                    onToggleConstellations: () {
-                      setState(() {
-                        _style = _style.copyWith(
-                          showConstellationLines:
-                              !_style.showConstellationLines,
-                        );
-                      });
-                      widget.preferencesService?.saveRenderingStyle(_style);
-                    },
-                    onToggleConstellationArt: () {
-                      setState(() {
-                        _style = _style.copyWith(
-                          showConstellationArt: !_style.showConstellationArt,
-                        );
-                      });
-                      widget.preferencesService?.saveRenderingStyle(_style);
-                    },
-                    onToggleDeclutter: () {
-                      setState(() {
-                        _style = _style.copyWith(
-                          hideLeastFamousStars: !_style.hideLeastFamousStars,
-                        );
-                      });
-                      widget.preferencesService?.saveRenderingStyle(_style);
-                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            _style.hideLeastFamousStars
-                                ? 'Declutter mode: Showing famous stars only'
-                                : 'Detailed mode: Showing all stars',
-                          ),
-                          duration: const Duration(seconds: 1),
-                          backgroundColor: AstroTrackColors.accentStrong,
-                        ),
-                      );
-                    },
-                    onToggleGrid: () {
-                      setState(() {
-                        _style = _style.copyWith(
-                          showCelestialGrid: !_style.showCelestialGrid,
-                        );
-                      });
-                      widget.preferencesService?.saveRenderingStyle(_style);
-                    },
-                    onToggleNightMode: () {
-                      setState(() {
-                        _style = _style.copyWith(nightMode: !_style.nightMode);
-                      });
-                      widget.preferencesService?.saveRenderingStyle(_style);
-                    },
-                    onResetView: () {
-                      widget.orientationService.lookAt(
-                        azimuth: _displayedPose.azimuth,
-                        altitude: 85.0, // Look up at zenith
-                      );
-                    },
+                left: 0,
+                right: 0,
+                bottom: MediaQuery.of(context).padding.bottom + 70.0,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.12),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    ),
                   ),
+                  child: (selectedStar != null ||
+                          selectedPlanet != null ||
+                          selectedConstellation != null ||
+                          selectedDeepSkyObject != null)
+                      ? StarInformationCard(
+                          key: ValueKey(_selectedStarId),
+                          star: selectedStar,
+                          planet: selectedPlanet,
+                          constellation: selectedConstellation,
+                          deepSkyObject: selectedDeepSkyObject,
+                          position: selectedPosition,
+                          visibilitySummary: _computeCardVisibilitySummary(
+                            star: selectedStar,
+                            deepSkyObject: selectedDeepSkyObject,
+                            constellation: selectedConstellation,
+                          ),
+                          style: _style,
+                          onCenterView: () {
+                            if (selectedStar != null) {
+                              _centerOnStar(selectedStar);
+                            } else if (selectedPlanet != null) {
+                              _centerOnPlanet(selectedPlanet);
+                            } else if (selectedConstellation != null) {
+                              _centerOnConstellation(selectedConstellation);
+                            } else if (selectedDeepSkyObject != null) {
+                              _centerOnDeepSkyObject(selectedDeepSkyObject);
+                            }
+                          },
+                          onFullDetails: () {
+                            if (selectedStar != null) {
+                              _openStarDetails(selectedStar);
+                            } else if (selectedPlanet != null) {
+                              _openPlanetDetails(selectedPlanet);
+                            } else if (selectedConstellation != null) {
+                              _openConstellationDetails(selectedConstellation);
+                            } else if (selectedDeepSkyObject != null) {
+                              _openDeepSkyDetails(selectedDeepSkyObject);
+                            }
+                          },
+                          onClose: () {
+                            setState(() {
+                              _selectedStarId = null;
+                            });
+                          },
+                        )
+                      : const SizedBox.shrink(),
                 ),
               ),
-
-              // 5. Selected Star, Planet, or Constellation Information Card (Bottom above floating nav bar)
-              if (selectedStar != null ||
-                  selectedPlanet != null ||
-                  selectedConstellation != null ||
-                  selectedDeepSkyObject != null)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: MediaQuery.of(context).padding.bottom + 94.0,
-                  child: StarInformationCard(
-                    star: selectedStar,
-                    planet: selectedPlanet,
-                    constellation: selectedConstellation,
-                    deepSkyObject: selectedDeepSkyObject,
-                    position: selectedPosition,
-                    style: _style,
-                    onCenterView: () {
-                      if (selectedStar != null) {
-                        _centerOnStar(selectedStar);
-                      } else if (selectedPlanet != null) {
-                        _centerOnPlanet(selectedPlanet);
-                      } else if (selectedConstellation != null) {
-                        _centerOnConstellation(selectedConstellation);
-                      } else if (selectedDeepSkyObject != null) {
-                        _centerOnDeepSkyObject(selectedDeepSkyObject);
-                      }
-                    },
-                    onFullDetails: () {
-                      if (selectedStar != null) {
-                        _openStarDetails(selectedStar);
-                      } else if (selectedPlanet != null) {
-                        _openPlanetDetails(selectedPlanet);
-                      } else if (selectedConstellation != null) {
-                        _centerOnConstellation(selectedConstellation);
-                      } else if (selectedDeepSkyObject != null) {
-                        _showDeepSkyDetails(selectedDeepSkyObject);
-                      }
-                    },
-                    onClose: () {
-                      setState(() {
-                        _selectedStarId = null;
-                      });
-                    },
-                  ),
-                ),
             ],
           );
         },
@@ -1705,20 +2003,22 @@ class SkyMapScreenState extends State<SkyMapScreen>
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: (isNight ? const Color(0xFF250404) : const Color(0xFF0D1627))
-            .withValues(alpha: 0.85),
+        color: isNight ? const Color(0xDC160404) : const Color(0xDC101318),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16.0),
+          borderRadius: BorderRadius.circular(10.0),
           side: BorderSide(
-            color: isNight ? const Color(0x66FF3333) : AstroTrackColors.line,
+            color: isNight
+                ? const Color(0x38FF3B30)
+                : AstroTrackColors.hairline,
+            width: 0.75,
           ),
         ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(16.0),
+          borderRadius: BorderRadius.circular(10.0),
           onTap: onPressed,
           child: Padding(
-            padding: const EdgeInsets.all(7.0),
-            child: Icon(icon, size: 18.0, color: accent),
+            padding: const EdgeInsets.all(8.5),
+            child: Icon(icon, size: 17.5, color: accent),
           ),
         ),
       ),

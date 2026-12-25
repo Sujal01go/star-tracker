@@ -16,6 +16,7 @@ class PreferencesService {
   static const _keyLimitingMag = 'astro_limiting_magnitude';
   static const _keyHeadingOffset = 'astro_heading_offset';
   static const _keyInvertPitch = 'astro_invert_pitch';
+  static const _keyAmbientMusicEnabled = 'astro_ambient_music_enabled';
 
   final SharedPreferences _prefs;
 
@@ -92,5 +93,12 @@ class PreferencesService {
 
   Future<void> saveInvertPitch(bool invert) async {
     await _prefs.setBool(_keyInvertPitch, invert);
+  }
+
+  bool loadAmbientMusicEnabled() =>
+      _prefs.getBool(_keyAmbientMusicEnabled) ?? true;
+
+  Future<void> saveAmbientMusicEnabled(bool enabled) async {
+    await _prefs.setBool(_keyAmbientMusicEnabled, enabled);
   }
 }

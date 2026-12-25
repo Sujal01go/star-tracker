@@ -47,9 +47,39 @@ class DeviceOrientationService extends ChangeNotifier {
   double _smoothAlt = 35.0;
   double _smoothRoll = 0.0;
   static const double _smoothingTimeConstant = 0.075;
+  static const double _compassGyroFusionTimeConstant = 0.38;
   static const double _accelerometerTimeConstant = 0.12;
   static const double _gravityCorrectionTimeConstant = 0.65;
   static const double _rollTimeConstant = 0.22;
+  static const double _notifyEpsilonDeg = 0.005;
+
+  double _lastNotifiedAzimuth = double.nan;
+  double _lastNotifiedAltitude = double.nan;
+  double _lastNotifiedRoll = double.nan;
+
+  void _notifyIfChanged({bool force = false}) {
+    if (!force &&
+        _lastNotifiedAzimuth.isFinite &&
+        _lastNotifiedAltitude.isFinite &&
+        _lastNotifiedRoll.isFinite) {
+      final dAz = SphericalGeometry.normalizeDegrees180(
+        _azimuth - _lastNotifiedAzimuth,
+      ).abs();
+      final dAlt = (_altitude - _lastNotifiedAltitude).abs();
+      final dRoll = SphericalGeometry.normalizeDegrees180(
+        _roll - _lastNotifiedRoll,
+      ).abs();
+      if (dAz < _notifyEpsilonDeg &&
+          dAlt < _notifyEpsilonDeg &&
+          dRoll < _notifyEpsilonDeg) {
+        return;
+      }
+    }
+    _lastNotifiedAzimuth = _azimuth;
+    _lastNotifiedAltitude = _altitude;
+    _lastNotifiedRoll = _roll;
+    notifyListeners();
+  }
 
   double get azimuth => _azimuth;
   double get compassAzimuth => _compassAzimuth;
@@ -217,7 +247,12 @@ class DeviceOrientationService extends ChangeNotifier {
       _smoothAzSin = curSin;
       _hasCompassHeadingSample = true;
     } else {
-      final alpha = _smoothingAlpha(deltaSeconds);
+      // When the 3D gyroscope is actively carrying rapid yaw turns, fuse the
+      // magnetometer gently so compass noise cannot introduce jitter.
+      final tc = _hasGyroscopeSample
+          ? _compassGyroFusionTimeConstant
+          : _smoothingTimeConstant;
+      final alpha = _smoothingAlpha(deltaSeconds, timeConstant: tc);
       _smoothAzCos = (alpha * curCos) + ((1.0 - alpha) * _smoothAzCos);
       _smoothAzSin = (alpha * curSin) + ((1.0 - alpha) * _smoothAzSin);
     }
@@ -240,12 +275,13 @@ class DeviceOrientationService extends ChangeNotifier {
       }
     }
 
+    final accuracyChanged = _calibration.accuracy != sensorAcc;
     _calibration = _calibration.copyWith(
       accuracy: sensorAcc,
       samplesCount: _calibration.samplesCount + 1,
     );
 
-    notifyListeners();
+    _notifyIfChanged(force: accuracyChanged);
   }
 
   void _onAccelerometerEvent(AccelerometerEvent event) {
@@ -263,23 +299,81 @@ class DeviceOrientationService extends ChangeNotifier {
   }
 
   void _onGyroscopeEvent(GyroscopeEvent event) {
-    if (!_isTrackingActive || !event.x.isFinite) return;
+    if (!_isTrackingActive ||
+        !event.x.isFinite ||
+        !event.y.isFinite ||
+        !event.z.isFinite) {
+      return;
+    }
 
     final deltaSeconds = _nextSampleDelta(
       _lastGyroscopeSampleTime,
       compass: false,
       gyroscope: true,
     );
+    processGyroscopeData(
+      event.x,
+      event.y,
+      event.z,
+      deltaSeconds: deltaSeconds,
+    );
+  }
+
+  /// Integrates full 3-axis gyroscope angular velocity (rad/s) in the
+  /// device's screen-horizon frame for lag-free yaw, pitch, and roll tracking.
+  /// Drift is corrected continuously by gravity and magnetometer fusion.
+  void processGyroscopeData(
+    double wx,
+    double wy,
+    double wz, {
+    double deltaSeconds = 1.0 / 60.0,
+  }) {
+    if (!_isTrackingActive ||
+        !wx.isFinite ||
+        !wy.isFinite ||
+        !wz.isFinite ||
+        deltaSeconds <= 0.0) {
+      return;
+    }
     _hasGyroscopeSample = true;
 
-    final pitchRate = _invertPitch ? -event.x : event.x;
+    // Un-roll angular rate from phone body frame into horizon-aligned camera frame.
+    final rollRad = SphericalGeometry.toRadians(_smoothRoll);
+    final cosR = math.cos(rollRad);
+    final sinR = math.sin(rollRad);
+
+    final omegaPitchH = (wx * cosR) + (wy * sinR);
+    final omegaUpH = (-wx * sinR) + (wy * cosR);
+
+    // Pitch (altitude) integration around horizontal right axis.
+    final pitchRate = _invertPitch ? -omegaPitchH : omegaPitchH;
     _smoothAlt = SphericalGeometry.clamp(
       _smoothAlt + SphericalGeometry.toDegrees(pitchRate * deltaSeconds),
       -90.0,
       90.0,
     );
     _altitude = _smoothAlt;
-    notifyListeners();
+
+    // Project camera-frame angular rate onto true zenith axis for smooth yaw.
+    final altRad = SphericalGeometry.toRadians(_smoothAlt);
+    final omegaYawZenith =
+        (omegaUpH * math.cos(altRad)) + (wz * math.sin(altRad));
+    final dAzDeg = SphericalGeometry.toDegrees(-omegaYawZenith * deltaSeconds);
+    if (dAzDeg.isFinite && dAzDeg.abs() > 1e-6) {
+      final newAz = SphericalGeometry.normalizeDegrees360(_azimuth + dAzDeg);
+      _azimuth = newAz;
+      final newAzRad = SphericalGeometry.toRadians(newAz);
+      _smoothAzCos = math.cos(newAzRad);
+      _smoothAzSin = math.sin(newAzRad);
+    }
+
+    // Gentle roll integration damped near zenith/nadir where roll is ambiguous.
+    final rollDamping = math.cos(altRad).abs();
+    final dRollDeg = SphericalGeometry.toDegrees(-wz * deltaSeconds) * rollDamping;
+    _smoothRoll = SphericalGeometry.normalizeDegrees180(_smoothRoll + dRollDeg);
+    _roll = _smoothRoll;
+
+    _notifyIfChanged();
   }
 
   /// Calculates horizontal altitude (pitch) and roll from 3-axis accelerometer readings.
@@ -375,7 +469,7 @@ class DeviceOrientationService extends ChangeNotifier {
     _altitude = SphericalGeometry.clamp(_smoothAlt, -90.0, 90.0);
     _roll = _smoothRoll;
 
-    notifyListeners();
+    _notifyIfChanged();
   }
 
   /// Toggles orientation sensor tracking mode.
@@ -435,6 +529,32 @@ class DeviceOrientationService extends ChangeNotifier {
     _smoothAlt = _altitude;
 
     notifyListeners();
+  }
+
+  /// Updates the geomagnetic declination (degrees, East positive) used to
+  /// convert magnetic compass heading to true astronomical North.
+  void setMagneticDeclination(double declinationDegrees) {
+    if (!declinationDegrees.isFinite) return;
+    final clamped = SphericalGeometry.clamp(declinationDegrees, -90.0, 90.0);
+    if ((_calibration.magneticDeclination - clamped).abs() < 0.05) return;
+    final oldDecl = _calibration.magneticDeclination;
+    _calibration = _calibration.copyWith(magneticDeclination: clamped);
+
+    if (_hasRawCompassHeadingSample && _isTrackingActive) {
+      final correctedHeading = SphericalGeometry.normalizeDegrees360(
+        _compassAzimuth + _calibration.totalOffsetDegrees,
+      );
+      _smoothAzCos = math.cos(SphericalGeometry.toRadians(correctedHeading));
+      _smoothAzSin = math.sin(SphericalGeometry.toRadians(correctedHeading));
+      _azimuth = correctedHeading;
+    } else {
+      _azimuth = SphericalGeometry.normalizeDegrees360(
+        _azimuth + (clamped - oldDecl),
+      );
+      _smoothAzCos = math.cos(SphericalGeometry.toRadians(_azimuth));
+      _smoothAzSin = math.sin(SphericalGeometry.toRadians(_azimuth));
+    }
+    _notifyIfChanged(force: true);
   }
 
   /// Sets manual heading offset calibration in degrees.

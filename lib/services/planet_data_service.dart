@@ -44,12 +44,37 @@ class PlanetDataService {
     PlanetType.pluto: 'assets/planets/pluto.png',
   };
 
+  /// Dedicated AI asset paths for minor Solar System bodies and Galilean moons.
+  static const Map<String, String> bodyAssetPaths = {
+    'CER': 'assets/planets/ceres.png',
+    'VES': 'assets/planets/vesta.png',
+    'PAL': 'assets/planets/pallas.png',
+    'JUN': 'assets/planets/juno.png',
+    'ERI': 'assets/planets/eris.png',
+    'HAU': 'assets/planets/haumea.png',
+    'MAK': 'assets/planets/makemake.png',
+    'HALLEY': 'assets/planets/halley.png',
+    'IO': 'assets/planets/io.png',
+    'EUROPA': 'assets/planets/europa.png',
+    'GANYMEDE': 'assets/planets/ganymede.png',
+    'CALLISTO': 'assets/planets/callisto.png',
+  };
+
   /// Earth asset path
   static const String earthAssetPath = 'assets/planets/earth.png';
   static const String cosmicBackgroundPath = 'assets/images/cosmic_bg.png';
 
   static String getAssetForType(PlanetType type) {
     return assetPaths[type] ?? earthAssetPath;
+  }
+
+  /// Returns the bundled sprite path for any body ID + type, or null if no
+  /// dedicated asset exists for that minor body.
+  static String? getOptionalAssetForBody(String id, PlanetType type) {
+    final upper = id.trim().toUpperCase();
+    if (bodyAssetPaths.containsKey(upper)) return bodyAssetPaths[upper];
+    if (type == PlanetType.earth) return earthAssetPath;
+    return assetPaths[type];
   }
 
   static String getAssetForName(String name) {
@@ -60,6 +85,23 @@ class PlanetDataService {
         return entry.value;
       }
     }
+    const nameToId = {
+      'ceres': 'CER',
+      'vesta': 'VES',
+      'pallas': 'PAL',
+      'juno': 'JUN',
+      'eris': 'ERI',
+      'haumea': 'HAU',
+      'makemake': 'MAK',
+      "halley's comet": 'HALLEY',
+      'halley': 'HALLEY',
+      'io': 'IO',
+      'europa': 'EUROPA',
+      'ganymede': 'GANYMEDE',
+      'callisto': 'CALLISTO',
+    };
+    final mapped = nameToId[lower];
+    if (mapped != null) return bodyAssetPaths[mapped]!;
     return earthAssetPath;
   }
 
@@ -198,21 +240,30 @@ class PlanetDataService {
 
   // Preloaded ui.Image cache for Canvas painting
   static final Map<PlanetType, ui.Image> _uiImageCache = {};
+  static final Map<String, ui.Image> _uiImageByIdCache = {};
+  static ui.Image? _cosmicBackgroundImage;
   static Future<void>? _loadingImages;
 
   static Map<PlanetType, ui.Image> get uiImages => _uiImageCache;
+  static Map<String, ui.Image> get uiImagesById => _uiImageByIdCache;
+  static ui.Image? get cosmicBackgroundImage => _cosmicBackgroundImage;
 
-  /// Loads all planet PNG assets into memory as dart:ui.Image objects.
+  /// Loads all planet PNG assets (and any available minor-body sprites) into
+  /// memory as dart:ui.Image objects.
   static Future<void> preloadUiImages() {
-    if (_uiImageCache.length >= assetPaths.length) return Future.value();
+    if (_uiImageCache.length >= assetPaths.length &&
+        _cosmicBackgroundImage != null) {
+      return Future.value();
+    }
     return _loadingImages ??= _loadUiImages();
   }
 
   static Future<void> _loadUiImages() async {
     try {
       final loadedImages = <PlanetType, ui.Image>{};
-      await Future.wait(
-        assetPaths.entries.map((entry) async {
+      final loadedById = <String, ui.Image>{};
+      await Future.wait([
+        ...assetPaths.entries.map((entry) async {
           try {
             final data = await rootBundle.load(entry.value);
             final codec = await ui.instantiateImageCodec(
@@ -224,10 +275,34 @@ class PlanetDataService {
             debugPrint('Could not load planet ui.Image for ${entry.key}: $e');
           }
         }),
-      );
+        ...bodyAssetPaths.entries.map((entry) async {
+          try {
+            final data = await rootBundle.load(entry.value);
+            final codec = await ui.instantiateImageCodec(
+              data.buffer.asUint8List(),
+            );
+            final frameInfo = await codec.getNextFrame();
+            loadedById[entry.key] = frameInfo.image;
+          } catch (_) {
+            // Optional minor-body sprite not yet bundled; vector fallback applies.
+          }
+        }),
+        _loadCosmicBackground(),
+      ]);
       _uiImageCache.addAll(loadedImages);
+      _uiImageByIdCache.addAll(loadedById);
     } finally {
       _loadingImages = null;
+    }
+  }
+
+  static Future<void> _loadCosmicBackground() async {
+    try {
+      final data = await rootBundle.load(cosmicBackgroundPath);
+      final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
+      _cosmicBackgroundImage = (await codec.getNextFrame()).image;
+    } catch (error) {
+      debugPrint('Could not load cosmic background image: $error');
     }
   }
 }

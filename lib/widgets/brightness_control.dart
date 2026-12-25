@@ -27,9 +27,10 @@ class BrightnessControl extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
       decoration: BoxDecoration(
         color: bg.withValues(alpha: 0.95),
-        borderRadius: BorderRadius.circular(16.0),
+        borderRadius: BorderRadius.circular(14.0),
         border: Border.all(
-          color: isNight ? const Color(0x66FF3333) : AstroTrackColors.line,
+          color: isNight ? const Color(0x40FF3B30) : AstroTrackColors.hairline,
+          width: 0.75,
         ),
       ),
       child: Column(

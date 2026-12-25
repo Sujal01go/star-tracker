@@ -8,8 +8,8 @@ import '../models/star.dart';
 import '../rendering/star_rendering_style.dart';
 import '../services/constellation_asset_service.dart';
 import '../services/planet_data_service.dart';
+import '../widgets/celestial_icons.dart';
 import 'constellation_thumbnail.dart';
-import 'planet_thumbnail.dart';
 
 /// Bottom card presenting selected star, planet, or constellation properties, physical astrometry, and local sky coordinates.
 class StarInformationCard extends StatelessWidget {
@@ -18,6 +18,7 @@ class StarInformationCard extends StatelessWidget {
   final Constellation? constellation;
   final DeepSkyObject? deepSkyObject;
   final SkyPosition? position;
+  final String? visibilitySummary;
   final StarRenderingStyle style;
   final VoidCallback onCenterView;
   final VoidCallback onFullDetails;
@@ -30,6 +31,7 @@ class StarInformationCard extends StatelessWidget {
     this.constellation,
     this.deepSkyObject,
     required this.position,
+    this.visibilitySummary,
     required this.style,
     required this.onCenterView,
     required this.onFullDetails,
@@ -110,12 +112,19 @@ class StarInformationCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final positionValue = position;
     final isNight = style.nightMode;
-    final cardBg = isNight ? const Color(0xFF1E0505) : AstroTrackColors.surface;
+    final cardBg = isNight ? const Color(0xF0160404) : const Color(0xF212151B);
     final borderColor = isNight
-        ? const Color(0x66FF3333)
-        : AstroTrackColors.line;
+        ? const Color(0x40FF3B30)
+        : AstroTrackColors.hairline;
     final textPrimary = style.textColor;
-    final textSecondary = style.secondaryTextColor;
+    final mutedColor = isNight
+        ? const Color(0x99FF6B63)
+        : AstroTrackColors.textMuted;
+    final statusAccent = isNight
+        ? const Color(0xFFFF453A)
+        : (positionValue?.isVisible == true
+              ? AstroTrackColors.amber
+              : mutedColor);
 
     final isPlanet = planet != null;
     final isConstellation = constellation != null;
@@ -186,31 +195,19 @@ class StarInformationCard extends StatelessWidget {
               : (isConstellation
                     ? '${constellation!.name} is an IAU constellation with ${constellation!.lines.length} mapped outline segments.'
                     : (star?.description ?? _starSummary(star!))));
-    const texturedPlanetTypes = {
-      PlanetType.sun,
-      PlanetType.moon,
-      PlanetType.mercury,
-      PlanetType.venus,
-      PlanetType.mars,
-      PlanetType.jupiter,
-      PlanetType.saturn,
-      PlanetType.uranus,
-      PlanetType.neptune,
-      PlanetType.pluto,
-    };
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
-      padding: const EdgeInsets.all(16.0),
+      margin: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 4.0),
+      padding: const EdgeInsets.fromLTRB(14.0, 11.0, 14.0, 11.0),
       decoration: BoxDecoration(
-        color: cardBg.withValues(alpha: 0.95),
+        color: cardBg,
         borderRadius: BorderRadius.circular(16.0),
-        border: Border.all(color: borderColor, width: 1.2),
-        boxShadow: [
+        border: Border.all(color: borderColor, width: 0.8),
+        boxShadow: const [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.28),
-            blurRadius: 12.0,
-            offset: const Offset(0, 4),
+            color: Color(0x77000000),
+            blurRadius: 22.0,
+            offset: Offset(0, 8),
           ),
         ],
       ),
@@ -221,42 +218,35 @@ class StarInformationCard extends StatelessWidget {
           // Header row
           Row(
             children: [
-              // Badge: 3D Planet Image, Constellation Artwork Thumbnail, or Star Color Dot
-              if (isPlanet && texturedPlanetTypes.contains(planet!.type))
-                PlanetThumbnail(planetType: planet!.type, size: 38)
+              // Badge: custom icon for every planet, constellation, deep-sky object, or star
+              if (isPlanet)
+                PlanetIcon(planet: planet!, size: 38, nightMode: isNight)
               else if (isConstellation)
                 ConstellationThumbnail(
                   constellationIdOrName: constellation!.id,
                   size: 40,
                 )
-              else if (isDeepSky || isPlanet)
+              else if (isDeepSky)
                 Container(
                   width: 38,
                   height: 38,
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: dotColor.withValues(alpha: 0.2),
-                    border: Border.all(color: dotColor.withValues(alpha: 0.7)),
+                    borderRadius: BorderRadius.circular(10),
+                    color: dotColor.withValues(alpha: 0.14),
+                    border: Border.all(
+                      color: dotColor.withValues(alpha: 0.35),
+                      width: 0.75,
+                    ),
                   ),
                   alignment: Alignment.center,
-                  child: isDeepSky
-                      ? Icon(Icons.blur_on, size: 23, color: dotColor)
-                      : Text(
-                          planet!.symbol,
-                          style: TextStyle(
-                            color: dotColor,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
+                  child: Icon(Icons.blur_on, size: 22, color: dotColor),
                 )
               else
-                Container(
-                  width: 16,
-                  height: 16,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: dotColor,
-                  ),
+                StarGlyphIcon(
+                  color: star!.color,
+                  apparentMagnitude: star!.apparentMagnitude,
+                  size: 36,
+                  nightMode: isNight,
                 ),
               const SizedBox(width: 12),
               Expanded(
@@ -267,15 +257,19 @@ class StarInformationCard extends StatelessWidget {
                       displayName,
                       style: TextStyle(
                         color: textPrimary,
-                        fontSize: 18.0,
-                        fontWeight: FontWeight.bold,
+                        fontSize: 17.0,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.2,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
+                    const SizedBox(height: 2),
                     Text(
                       subTitle,
-                      style: TextStyle(color: textSecondary, fontSize: 12.0),
+                      style: TextStyle(color: mutedColor, fontSize: 11.5),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
@@ -286,165 +280,230 @@ class StarInformationCard extends StatelessWidget {
                   constellationIdOrName: star!.constellationId,
                   size: 36,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
               ],
+              if (positionValue != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: statusAccent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: statusAccent.withValues(alpha: 0.3),
+                      width: 0.6,
+                    ),
+                  ),
+                  child: Text(
+                    positionValue.isVisible ? 'UP NOW' : 'BELOW',
+                    style: TextStyle(
+                      color: statusAccent,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 4),
               IconButton(
-                icon: Icon(Icons.close, color: textSecondary, size: 20),
+                icon: Icon(Icons.close, color: mutedColor, size: 18),
                 onPressed: onClose,
-                padding: EdgeInsets.zero,
+                padding: const EdgeInsets.all(6),
                 constraints: const BoxConstraints(),
               ),
             ],
           ),
 
-          const SizedBox(height: 14),
+          const SizedBox(height: 8),
+          Container(height: 0.6, color: borderColor),
+          const SizedBox(height: 8),
 
-          // Key metrics row
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              if (isConstellation)
-                _metricTile(
-                  title: 'ASTERISM',
-                  value: '${constellation!.lines.length} lines',
-                  primaryColor: textPrimary,
-                  subColor: textSecondary,
-                )
-              else if (magValue != null)
-                _metricTile(
-                  title: 'MAGNITUDE',
-                  value: magValue.toStringAsFixed(2),
-                  primaryColor: textPrimary,
-                  subColor: textSecondary,
-                ),
-              if (isDeepSky && magValue == null)
-                _metricTile(
-                  title: 'MAGNITUDE',
-                  value: 'Not catalogued',
-                  primaryColor: textPrimary,
-                  subColor: textSecondary,
-                ),
-              if (isPlanet)
-                _metricTile(
-                  title: 'DISTANCE',
-                  value: '${planet!.distanceMillionKm.toStringAsFixed(1)}M km',
-                  primaryColor: textPrimary,
-                  subColor: textSecondary,
-                )
-              else if (isConstellation)
-                _metricTile(
-                  title: 'FIGURE',
-                  value: ConstellationAssetService.hasArtwork(constellation!.id)
-                      ? 'Myth Figure'
-                      : 'Celestial',
-                  primaryColor: isNight
-                      ? Colors.redAccent
-                      : AstroTrackColors.accent,
-                  subColor: textSecondary,
-                )
-              else if (isDeepSky)
-                _metricTile(
-                  title: 'ANGULAR SIZE',
-                  value: deepSkyObject!.angularSizeMajorArcminutes == null
-                      ? 'Not catalogued'
-                      : '${deepSkyObject!.angularSizeMajorArcminutes!.toStringAsFixed(0)}′',
-                  primaryColor: textPrimary,
-                  subColor: textSecondary,
-                )
-              else
-                _metricTile(
-                  title: 'SPECTRAL',
-                  value: star!.spectralType ?? '—',
-                  primaryColor: textPrimary,
-                  subColor: textSecondary,
-                ),
-              if (position != null)
-                _metricTile(
-                  title: 'ALTITUDE',
-                  value: '${position!.altitude.toStringAsFixed(1)}°',
-                  primaryColor: position!.isVisible
-                      ? (isNight ? Colors.redAccent : const Color(0xFF4ECCA3))
-                      : textSecondary,
-                  subColor: textSecondary,
-                ),
-              if (position != null)
-                _metricTile(
-                  title: 'AZIMUTH',
-                  value:
-                      '${position!.azimuth.toStringAsFixed(1)}° ${_azimuthCardinal(position!.azimuth)}',
-                  primaryColor: textPrimary,
-                  subColor: textSecondary,
-                ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-
-          // Equatorial coordinates preview
-          Row(
-            children: [
-              Icon(Icons.explore_outlined, size: 14, color: textSecondary),
-              const SizedBox(width: 6),
-              Text(
-                'RA: ${_formatRa(raValue)}  |  Dec: ${_formatDec(decValue)}',
-                style: TextStyle(
-                  color: textSecondary,
-                  fontSize: 11.5,
-                  fontFamily: 'monospace',
-                ),
-              ),
-            ],
-          ),
-
-          if (positionValue != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                positionValue.isVisible ? 'Above horizon' : 'Below horizon',
-                style: TextStyle(
-                  color: positionValue.isVisible
-                      ? const Color(0xFF4ECCA3)
-                      : textSecondary,
-                  fontSize: 11,
-                ),
-              ),
+          // Key metrics strip with Swiss hairline box dividers
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+            decoration: BoxDecoration(
+              color: isNight
+                  ? const Color(0x55220505)
+                  : AstroTrackColors.surfaceMuted,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: borderColor, width: 0.65),
             ),
+            child: Row(
+              children: [
+                if (isConstellation)
+                  Expanded(
+                    child: _metricTile(
+                      title: 'LINES',
+                      value: '${constellation!.lines.length}',
+                      primaryColor: textPrimary,
+                      subColor: mutedColor,
+                    ),
+                  )
+                else if (magValue != null)
+                  Expanded(
+                    child: _metricTile(
+                      title: 'MAG',
+                      value: magValue.toStringAsFixed(2),
+                      primaryColor: textPrimary,
+                      subColor: mutedColor,
+                    ),
+                  )
+                else
+                  Expanded(
+                    child: _metricTile(
+                      title: 'MAG',
+                      value: '—',
+                      primaryColor: textPrimary,
+                      subColor: mutedColor,
+                    ),
+                  ),
+                Container(width: 0.6, height: 28, color: borderColor),
+                Expanded(
+                  child: isPlanet
+                      ? _metricTile(
+                          title: 'DIST',
+                          value:
+                              '${planet!.distanceMillionKm.toStringAsFixed(1)}M km',
+                          primaryColor: textPrimary,
+                          subColor: mutedColor,
+                        )
+                      : isConstellation
+                      ? _metricTile(
+                          title: 'FIGURE',
+                          value: ConstellationAssetService.hasArtwork(
+                                constellation!.id,
+                              )
+                              ? 'Art'
+                              : 'Map',
+                          primaryColor: isNight
+                              ? Colors.redAccent
+                              : AstroTrackColors.accent,
+                          subColor: mutedColor,
+                        )
+                      : isDeepSky
+                      ? _metricTile(
+                          title: 'SIZE',
+                          value:
+                              deepSkyObject!.angularSizeMajorArcminutes == null
+                              ? '—'
+                              : '${deepSkyObject!.angularSizeMajorArcminutes!.toStringAsFixed(0)}′',
+                          primaryColor: textPrimary,
+                          subColor: mutedColor,
+                        )
+                      : _metricTile(
+                          title: 'SPEC',
+                          value: star!.spectralType ?? '—',
+                          primaryColor: textPrimary,
+                          subColor: mutedColor,
+                        ),
+                ),
+                if (position != null) ...[
+                  Container(width: 0.6, height: 28, color: borderColor),
+                  Expanded(
+                    child: _metricTile(
+                      title: 'ALT',
+                      value: '${position!.altitude.toStringAsFixed(1)}°',
+                      primaryColor: position!.isVisible
+                          ? (isNight
+                                ? Colors.redAccent
+                                : AstroTrackColors.accent)
+                          : mutedColor,
+                      subColor: mutedColor,
+                    ),
+                  ),
+                  Container(width: 0.6, height: 28, color: borderColor),
+                  Expanded(
+                    child: _metricTile(
+                      title: 'AZ',
+                      value:
+                          '${position!.azimuth.toStringAsFixed(0)}° ${_azimuthCardinal(position!.azimuth)}',
+                      primaryColor: textPrimary,
+                      subColor: mutedColor,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 9),
+
+          // Equatorial coordinates on one calm line
+          Text(
+            'RA ${_formatRa(raValue)}  ·  Dec ${_formatDec(decValue)}',
+            style: TextStyle(
+              color: mutedColor,
+              fontSize: 10.5,
+              fontFeatures: AstroTrackType.tabular,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+
+          if (visibilitySummary != null &&
+              visibilitySummary!.trim().isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Row(
+              children: [
+                Icon(
+                  Icons.schedule,
+                  size: 12,
+                  color: statusAccent,
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    visibilitySummary!,
+                    style: TextStyle(
+                      color: statusAccent,
+                      fontSize: 11.0,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: AstroTrackType.tabular,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ],
 
           if (description.trim().isNotEmpty) ...[
-            const SizedBox(height: 7),
+            const SizedBox(height: 5),
             Text(
               description,
               style: TextStyle(
-                color: textSecondary,
+                color: textPrimary.withValues(alpha: 0.72),
                 fontSize: 11.5,
-                height: 1.3,
+                height: 1.32,
               ),
-              maxLines: 2,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ],
 
-          const SizedBox(height: 14),
+          const SizedBox(height: 9),
 
           // Action buttons
           Row(
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  icon: const Icon(Icons.my_location, size: 16),
+                  icon: const Icon(Icons.my_location, size: 15),
                   label: const Text('Center Map'),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: isNight
-                        ? Colors.redAccent
-                        : AstroTrackColors.accent,
-                    side: BorderSide(
-                      color: isNight
-                          ? Colors.redAccent.withValues(alpha: 0.5)
-                          : AstroTrackColors.accent.withValues(alpha: 0.5),
-                    ),
-                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    foregroundColor: textPrimary,
+                    side: BorderSide(color: borderColor, width: 0.8),
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(vertical: 9),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   onPressed: onCenterView,
@@ -453,17 +512,24 @@ class StarInformationCard extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: FilledButton.icon(
-                  icon: const Icon(Icons.info_outline, size: 16),
+                  icon: const Icon(Icons.info_outline, size: 15),
                   label: const Text('Full Details'),
                   style: FilledButton.styleFrom(
                     elevation: 0,
                     backgroundColor: isNight
-                        ? const Color(0xFF881111)
-                        : AstroTrackColors.accentStrong,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 10),
+                        ? const Color(0xFF7A1010)
+                        : AstroTrackColors.action,
+                    foregroundColor: isNight
+                        ? Colors.white
+                        : AstroTrackColors.background,
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(vertical: 9),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   onPressed: onFullDetails,
@@ -483,24 +549,27 @@ class StarInformationCard extends StatelessWidget {
     required Color subColor,
   }) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Text(
           title,
           style: TextStyle(
             color: subColor,
-            fontSize: 10.0,
+            fontSize: 9.0,
             fontWeight: FontWeight.w600,
-            letterSpacing: 0.5,
+            letterSpacing: 0.6,
           ),
         ),
         const SizedBox(height: 2),
         Text(
           value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             color: primaryColor,
-            fontSize: 14.0,
-            fontWeight: FontWeight.bold,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            fontFeatures: AstroTrackType.tabular,
           ),
         ),
       ],

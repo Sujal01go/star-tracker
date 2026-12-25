@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../app/theme.dart';
 import '../rendering/star_rendering_style.dart';
 
-/// Floating minimalist control cluster for the sky map canvas.
-class SkyMapControls extends StatelessWidget {
+/// Compact Alpine Slate tool rail with a collapsible chart-layers drawer so
+/// the starfield stays unobstructed by default.
+class SkyMapControls extends StatefulWidget {
   final StarRenderingStyle style;
   final bool isTrackingActive;
   final bool hasSensors;
@@ -34,184 +36,257 @@ class SkyMapControls extends StatelessWidget {
   });
 
   @override
+  State<SkyMapControls> createState() => _SkyMapControlsState();
+}
+
+class _SkyMapControlsState extends State<SkyMapControls> {
+  bool _layersExpanded = false;
+
+  void _tap(VoidCallback cb) {
+    HapticFeedback.selectionClick();
+    cb();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final isNight = style.nightMode;
-    final btnBg = isNight
-        ? const Color(0xDD250404)
-        : AstroTrackColors.surface.withValues(alpha: 0.94);
-    final borderColor = isNight
-        ? const Color(0x66FF3333)
-        : AstroTrackColors.line;
+    final isNight = widget.style.nightMode;
+    final railBg = isNight
+        ? const Color(0xDC160404)
+        : const Color(0xDC101318);
+    final hairline = isNight
+        ? const Color(0x38FF3B30)
+        : AstroTrackColors.hairline;
     final activeColor = isNight
-        ? const Color(0xFFFF2222)
+        ? const Color(0xFFFF453A)
         : AstroTrackColors.accent;
+    final activeBg = isNight
+        ? const Color(0x38FF3B30)
+        : AstroTrackColors.accent.withValues(alpha: 0.14);
     final inactiveColor = isNight
-        ? const Color(0x88FF4444)
-        : AstroTrackColors.textSecondary;
+        ? const Color(0xB3FF5E54)
+        : AstroTrackColors.textPrimary.withValues(alpha: 0.88);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // Tracking AR compass toggle
-        _controlButton(
-          icon: isTrackingActive ? Icons.explore : Icons.touch_app,
-          tooltip: isTrackingActive
-              ? 'Tracking device orientation'
-              : 'Touch pan mode (tap for device tracking)',
-          backgroundColor: isTrackingActive
-              ? (isNight
-                    ? const Color(0xFF660E0E)
-                    : AstroTrackColors.accentSoft)
-              : btnBg,
-          iconColor: isTrackingActive ? activeColor : inactiveColor,
-          borderColor: isTrackingActive ? activeColor : borderColor,
-          onPressed: onToggleTracking,
+        // Primary rail: AR tracking & zenith reset
+        _rail(
+          backgroundColor: railBg,
+          borderColor: hairline,
+          children: [
+            _railButton(
+              icon: widget.isTrackingActive ? Icons.explore : Icons.touch_app,
+              tooltip: widget.isTrackingActive
+                  ? 'Tracking device orientation'
+                  : 'Touch pan mode (tap for device tracking)',
+              active: widget.isTrackingActive,
+              activeColor: activeColor,
+              activeBg: activeBg,
+              inactiveColor: inactiveColor,
+              onPressed: () => _tap(widget.onToggleTracking),
+            ),
+            _railDivider(hairline),
+            _railButton(
+              icon: Icons.my_location,
+              tooltip: 'Look toward zenith',
+              active: false,
+              activeColor: activeColor,
+              activeBg: activeBg,
+              inactiveColor: inactiveColor,
+              onPressed: () => _tap(widget.onResetView),
+            ),
+          ],
         ),
 
         const SizedBox(height: 8),
 
-        // Zoom In
-        _controlButton(
-          icon: Icons.add,
-          tooltip: 'Zoom in (narrow FOV)',
-          backgroundColor: btnBg,
-          iconColor: inactiveColor,
-          borderColor: borderColor,
-          onPressed: onZoomIn,
-        ),
-
-        const SizedBox(height: 6),
-
-        // Zoom Out
-        _controlButton(
-          icon: Icons.remove,
-          tooltip: 'Zoom out (wide FOV)',
-          backgroundColor: btnBg,
-          iconColor: inactiveColor,
-          borderColor: borderColor,
-          onPressed: onZoomOut,
+        // Zoom rail
+        _rail(
+          backgroundColor: railBg,
+          borderColor: hairline,
+          children: [
+            _railButton(
+              icon: Icons.add,
+              tooltip: 'Zoom in',
+              active: false,
+              activeColor: activeColor,
+              activeBg: activeBg,
+              inactiveColor: inactiveColor,
+              onPressed: () => _tap(widget.onZoomIn),
+            ),
+            _railDivider(hairline),
+            _railButton(
+              icon: Icons.remove,
+              tooltip: 'Zoom out',
+              active: false,
+              activeColor: activeColor,
+              activeBg: activeBg,
+              inactiveColor: inactiveColor,
+              onPressed: () => _tap(widget.onZoomOut),
+            ),
+          ],
         ),
 
         const SizedBox(height: 8),
 
-        // Constellation lines toggle
-        _controlButton(
-          icon: Icons.hub_outlined,
-          tooltip: 'Toggle constellation lines',
-          backgroundColor: style.showConstellationLines
-              ? (isNight
-                    ? const Color(0xFF4A0A0A)
-                    : AstroTrackColors.accentSoft)
-              : btnBg,
-          iconColor: style.showConstellationLines ? activeColor : inactiveColor,
-          borderColor: borderColor,
-          onPressed: onToggleConstellations,
-        ),
-
-        if (onToggleConstellationArt != null) ...[
-          const SizedBox(height: 6),
-          _controlButton(
-            icon: Icons.auto_awesome,
-            tooltip: 'Toggle constellation mythological artwork',
-            backgroundColor: style.showConstellationArt
-                ? (isNight
-                      ? const Color(0xFF4A0A0A)
-                      : AstroTrackColors.accentSoft)
-                : btnBg,
-            iconColor: style.showConstellationArt ? activeColor : inactiveColor,
-            borderColor: borderColor,
-            onPressed: onToggleConstellationArt!,
+        // Collapsible chart layers rail
+        ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            width: 42,
+            decoration: BoxDecoration(
+              color: railBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: _layersExpanded
+                    ? activeColor.withValues(alpha: 0.45)
+                    : hairline,
+                width: 0.75,
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _railButton(
+                  icon: _layersExpanded ? Icons.close : Icons.layers_outlined,
+                  tooltip: _layersExpanded ? 'Hide layers' : 'Sky layers',
+                  active: _layersExpanded,
+                  activeColor: activeColor,
+                  activeBg: activeBg,
+                  inactiveColor: inactiveColor,
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _layersExpanded = !_layersExpanded);
+                  },
+                ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: _layersExpanded
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _railDivider(hairline),
+                            _railButton(
+                              icon: Icons.hub_outlined,
+                              tooltip: 'Toggle constellation lines',
+                              active: widget.style.showConstellationLines,
+                              activeColor: activeColor,
+                              activeBg: activeBg,
+                              inactiveColor: inactiveColor,
+                              onPressed: () =>
+                                  _tap(widget.onToggleConstellations),
+                            ),
+                            if (widget.onToggleConstellationArt != null) ...[
+                              _railDivider(hairline),
+                              _railButton(
+                                icon: Icons.auto_awesome,
+                                tooltip: 'Toggle constellation artwork',
+                                active: widget.style.showConstellationArt,
+                                activeColor: activeColor,
+                                activeBg: activeBg,
+                                inactiveColor: inactiveColor,
+                                onPressed: () =>
+                                    _tap(widget.onToggleConstellationArt!),
+                              ),
+                            ],
+                            if (widget.onToggleDeclutter != null) ...[
+                              _railDivider(hairline),
+                              _railButton(
+                                icon: widget.style.hideLeastFamousStars
+                                    ? Icons.filter_alt
+                                    : Icons.filter_alt_off,
+                                tooltip: widget.style.hideLeastFamousStars
+                                    ? 'Decluttered: bright stars'
+                                    : 'All stars visible',
+                                active: widget.style.hideLeastFamousStars,
+                                activeColor: activeColor,
+                                activeBg: activeBg,
+                                inactiveColor: inactiveColor,
+                                onPressed: () =>
+                                    _tap(widget.onToggleDeclutter!),
+                              ),
+                            ],
+                            _railDivider(hairline),
+                            _railButton(
+                              icon: Icons.grid_4x4,
+                              tooltip: 'Toggle celestial grid',
+                              active: widget.style.showCelestialGrid,
+                              activeColor: activeColor,
+                              activeBg: activeBg,
+                              inactiveColor: inactiveColor,
+                              onPressed: () => _tap(widget.onToggleGrid),
+                            ),
+                            _railDivider(hairline),
+                            _railButton(
+                              icon: Icons.wb_twilight,
+                              tooltip: 'Toggle red night-vision mode',
+                              active: isNight,
+                              activeColor: isNight
+                                  ? const Color(0xFFFF6B63)
+                                  : activeColor,
+                              activeBg: isNight
+                                  ? const Color(0x55AA1111)
+                                  : activeBg,
+                              inactiveColor: inactiveColor,
+                              onPressed: () => _tap(widget.onToggleNightMode),
+                            ),
+                          ],
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ),
           ),
-        ],
-
-        if (onToggleDeclutter != null) ...[
-          const SizedBox(height: 6),
-          _controlButton(
-            icon: style.hideLeastFamousStars
-                ? Icons.filter_alt
-                : Icons.filter_alt_off,
-            tooltip: style.hideLeastFamousStars
-                ? 'Decluttered: famous stars only (tap to show all)'
-                : 'All stars visible (tap to declutter)',
-            backgroundColor: style.hideLeastFamousStars
-                ? (isNight
-                      ? const Color(0xFF4A0A0A)
-                      : AstroTrackColors.accentSoft)
-                : btnBg,
-            iconColor: style.hideLeastFamousStars ? activeColor : inactiveColor,
-            borderColor: borderColor,
-            onPressed: onToggleDeclutter!,
-          ),
-        ],
-
-        const SizedBox(height: 6),
-
-        // Celestial grid toggle
-        _controlButton(
-          icon: Icons.grid_4x4,
-          tooltip: 'Toggle celestial grid',
-          backgroundColor: style.showCelestialGrid
-              ? (isNight
-                    ? const Color(0xFF4A0A0A)
-                    : AstroTrackColors.accentSoft)
-              : btnBg,
-          iconColor: style.showCelestialGrid ? activeColor : inactiveColor,
-          borderColor: borderColor,
-          onPressed: onToggleGrid,
-        ),
-
-        const SizedBox(height: 6),
-
-        // Red Night-vision toggle
-        _controlButton(
-          icon: Icons.wb_twilight,
-          tooltip: 'Toggle red night-vision mode',
-          backgroundColor: isNight ? const Color(0xFF881111) : btnBg,
-          iconColor: isNight ? Colors.white : inactiveColor,
-          borderColor: isNight ? Colors.redAccent : borderColor,
-          onPressed: onToggleNightMode,
-        ),
-
-        const SizedBox(height: 6),
-
-        // Reset view to zenith/horizon
-        _controlButton(
-          icon: Icons.vertical_align_top,
-          tooltip: 'Look toward zenith',
-          backgroundColor: btnBg,
-          iconColor: inactiveColor,
-          borderColor: borderColor,
-          onPressed: onResetView,
         ),
       ],
     );
   }
 
-  Widget _controlButton({
+  Widget _rail({
+    required Color backgroundColor,
+    required Color borderColor,
+    required List<Widget> children,
+  }) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        width: 42,
+        decoration: BoxDecoration(
+          color: backgroundColor,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: borderColor, width: 0.75),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: children),
+      ),
+    );
+  }
+
+  Widget _railDivider(Color color) => Container(height: 0.6, color: color);
+
+  Widget _railButton({
     required IconData icon,
     required String tooltip,
-    required Color backgroundColor,
-    required Color iconColor,
-    required Color borderColor,
+    required bool active,
+    required Color activeColor,
+    required Color activeBg,
+    required Color inactiveColor,
     required VoidCallback onPressed,
   }) {
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: backgroundColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(28.0),
-          side: BorderSide(color: borderColor, width: 1.0),
-        ),
-        elevation: 0.0,
+        color: active ? activeBg : Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(28.0),
           onTap: onPressed,
-          child: Container(
-            width: 48,
-            height: 48,
-            alignment: Alignment.center,
-            child: Icon(icon, color: iconColor, size: 20),
+          child: SizedBox(
+            width: 42,
+            height: 40,
+            child: Icon(
+              icon,
+              color: active ? activeColor : inactiveColor,
+              size: 18.5,
+            ),
           ),
         ),
       ),
